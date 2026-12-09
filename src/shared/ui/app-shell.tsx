@@ -1,0 +1,160 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useTheme } from "next-themes";
+import { BarChart3, FlaskConical, GalleryVerticalEnd, LayoutDashboard, LineChart, ListChecks, Moon, Plus, Settings, Sun } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Select } from "@/components/ui/controls";
+import { cn } from "@/lib/utils";
+import { useSessions } from "@/modules/sessions/infrastructure/sessions.repo";
+import { LinkButton } from "./link-button";
+
+const NAV = [
+  { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/sessions", label: "Sessions", icon: ListChecks },
+  { href: "/analytics", label: "Analytics", icon: BarChart3 },
+  { href: "/charts", label: "Charts", icon: LineChart },
+  { href: "/gallery", label: "Gallery", icon: GalleryVerticalEnd },
+  { href: "/settings", label: "Settings", icon: Settings },
+] as const;
+
+function isActive(pathname: string, href: string): boolean {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+function ThemeToggle() {
+  const { resolvedTheme, setTheme } = useTheme();
+  const mounted = React.useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+  const dark = mounted ? resolvedTheme === "dark" : true;
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+      onClick={() => setTheme(dark ? "light" : "dark")}
+    >
+      {dark ? <Sun /> : <Moon />}
+    </Button>
+  );
+}
+
+/** "Log trade": goes straight to the form inside a session, otherwise asks which session. */
+function LogTradeButton() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const sessions = useSessions();
+  const [open, setOpen] = React.useState(false);
+  const [pick, setPick] = React.useState("");
+  const inSession = /^\/sessions\/([^/]+)/.exec(pathname);
+  const currentId = inSession && inSession[1] !== "new" ? inSession[1] : null;
+  const active = (sessions ?? []).filter((s) => s.status !== "archived");
+
+  function go(id: string) {
+    setOpen(false);
+    router.push(`/sessions/${id}/trades/new`);
+  }
+
+  return (
+    <>
+      <Button
+        onClick={() => {
+          if (currentId) go(currentId);
+          else {
+            setPick(active[0]?.id ?? "");
+            setOpen(true);
+          }
+        }}
+      >
+        <Plus data-icon="inline-start" />
+        Log trade
+      </Button>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Log a trade"
+        description="Pick the backtest session this trade belongs to."
+        footer={
+          active.length > 0 ? (
+            <>
+              <Button variant="outline" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button disabled={!pick} onClick={() => go(pick)}>
+                Continue
+              </Button>
+            </>
+          ) : (
+            <LinkButton href="/sessions/new" onClick={() => setOpen(false)}>
+              Create a session
+            </LinkButton>
+          )
+        }
+      >
+        {active.length > 0 ? (
+          <Select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Session">
+            {active.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <p className="text-sm text-muted-foreground">You have no sessions yet. Create one first, or load demo data from Settings.</p>
+        )}
+      </Dialog>
+    </>
+  );
+}
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  return (
+    <div className="flex min-h-screen">
+      <aside className="sticky top-0 flex h-screen w-14 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:w-52">
+        <Link href="/" className="flex h-12 items-center gap-2 px-3.5 font-semibold tracking-tight">
+          <FlaskConical className="size-5 shrink-0 text-primary" aria-hidden="true" />
+          <span className="hidden lg:inline">Backtest Journal</span>
+        </Link>
+        <nav aria-label="Main" className="flex flex-col gap-0.5 px-2 py-2">
+          {NAV.map(({ href, label, icon: Icon }) => {
+            const active = isActive(pathname, href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                title={label}
+                className={cn(
+                  "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors",
+                  active
+                    ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                    : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
+                )}
+              >
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                <span className="hidden lg:inline">{label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+        <p className="mt-auto hidden px-4 pb-3 text-[11px] leading-snug text-muted-foreground lg:block">
+          Local-first. Data stays in this browser.
+        </p>
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-12 items-center justify-end gap-2 border-b border-border bg-background/85 px-4 backdrop-blur">
+          <LogTradeButton />
+          <ThemeToggle />
+        </header>
+        <main className="min-w-0 flex-1 p-4 lg:p-6">{children}</main>
+      </div>
+    </div>
+  );
+}

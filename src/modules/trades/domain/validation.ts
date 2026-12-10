@@ -40,6 +40,7 @@ export const tradeBaseSchema = z.object({
   exitTime: marketTime.optional(),
   timeframe: z.string().optional(),
   entryPrice: num,
+  plannedEntryPrice: num.optional(),
   contracts: z.number().int("Whole contracts only").positive("Must be at least 1"),
   entryType: z.enum(["limit", "market", "stop"]),
   stopLoss: num,

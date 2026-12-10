@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
-import { BarChart3, FlaskConical, GalleryVerticalEnd, LayoutDashboard, LineChart, ListChecks, Moon, Plus, Settings, Sun } from "lucide-react";
+import { BarChart3, FlaskConical, GitCompareArrows, GalleryVerticalEnd, LayoutDashboard, LineChart, ListChecks, Moon, Plus, Settings, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/controls";
@@ -18,6 +18,7 @@ const NAV = [
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
   { href: "/charts", label: "Charts", icon: LineChart },
   { href: "/gallery", label: "Gallery", icon: GalleryVerticalEnd },
+  { href: "/compare", label: "Compare", icon: GitCompareArrows },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -79,7 +80,7 @@ function LogTradeButton() {
         open={open}
         onClose={() => setOpen(false)}
         title="Log a trade"
-        description="Pick the backtest session this trade belongs to."
+        description="Pick the session this trade belongs to."
         footer={
           active.length > 0 ? (
             <>
@@ -120,7 +121,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <aside className="sticky top-0 flex h-screen w-14 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:w-52">
         <Link href="/" className="flex h-12 items-center gap-2 px-3.5 font-semibold tracking-tight">
           <FlaskConical className="size-5 shrink-0 text-primary" aria-hidden="true" />
-          <span className="hidden lg:inline">Backtest Journal</span>
+          <span className="hidden lg:inline">Trading Journal</span>
         </Link>
         <nav aria-label="Main" className="flex flex-col gap-0.5 px-2 py-2">
           {NAV.map(({ href, label, icon: Icon }) => {

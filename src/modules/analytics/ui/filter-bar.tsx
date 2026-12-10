@@ -19,6 +19,7 @@ import {
   filtersToParams,
   isFiltered,
   type AnalyticsFilters,
+  type SessionTypeFilter,
 } from "../domain/filters";
 
 /** Filters stored in the URL search params. Must be rendered under a <Suspense> boundary. */
@@ -41,6 +42,12 @@ export function useUrlFilters(): [AnalyticsFilters, (f: AnalyticsFilters) => voi
 const BASIS_OPTIONS: { value: PnlBasis; label: string }[] = [
   { value: "executed", label: "Executed" },
   { value: "analyzed", label: "Analyzed contract" },
+];
+
+export const SESSION_TYPE_OPTIONS: { value: SessionTypeFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "backtest", label: "Backtest" },
+  { value: "forward", label: "Forward" },
 ];
 
 const PRESETS = [
@@ -156,9 +163,15 @@ export function FilterBar({
           </Button>
         )}
       </div>
-      <div className="flex flex-wrap items-center gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        <span className="flex items-center gap-2">
+          <span className="text-xs font-medium text-muted-foreground">Session type</span>
+          <Segmented<SessionTypeFilter> label="Session type" value={filters.sessionType} onChange={(sessionType) => patch({ sessionType })} options={SESSION_TYPE_OPTIONS} />
+        </span>
+        <span className="flex items-center gap-2">
         <span className="text-xs font-medium text-muted-foreground">P&amp;L basis</span>
         <Segmented<PnlBasis> label="P&L basis" value={filters.basis} onChange={(basis) => patch({ basis })} options={BASIS_OPTIONS} />
+        </span>
       </div>
       {filters.basis === "analyzed" && (
         <p role="note" className="rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs">

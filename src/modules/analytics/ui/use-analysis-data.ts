@@ -6,7 +6,6 @@ import type { AppSettings, BacktestSession } from "@/modules/sessions/domain/typ
 import type { PnlBasis } from "@/modules/trades/domain/trade-math";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
 import { analyzeTrades, type AnalyzedTrade } from "../domain/analyzed";
-import type { AnalyticsFilters } from "../domain/filters";
 
 export interface AnalysisData {
   loading: boolean;
@@ -34,13 +33,4 @@ export function useAnalysisData(scopeSessionId?: string, basis: PnlBasis = "exec
   }, [allSessions, trades, settings, scopeSessionId, basis]);
 }
 
-/** One session selected -> its starting balance, otherwise the aggregate base from settings. */
-export function resolveStartingBalance(
-  filters: Pick<AnalyticsFilters, "sessionIds">,
-  sessions: readonly BacktestSession[],
-  settings: AppSettings | undefined,
-): number {
-  const selected = filters.sessionIds.length > 0 ? sessions.filter((s) => filters.sessionIds.includes(s.id)) : sessions;
-  if (selected.length === 1) return selected[0].startingBalance;
-  return settings?.aggregateStartingBalance ?? 50000;
-}
+export { resolveStartingBalance } from "../domain/starting-balance";

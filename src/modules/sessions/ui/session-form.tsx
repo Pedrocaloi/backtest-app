@@ -6,26 +6,35 @@ import { Button } from "@/components/ui/button";
 import { Card, Checkbox, FieldError, Input, Label, Select, Textarea, ToggleChip } from "@/components/ui/controls";
 import { ListInput } from "@/components/ui/list-input";
 import { NumberInput } from "@/components/ui/number-input";
+import { Segmented } from "@/components/ui/tabs";
 import { NotFound, PageHeader, PageSkeleton } from "@/shared/ui/primitives";
 import { newId, nowIso } from "@/shared/lib/id";
 import { relatedContracts } from "@/modules/instruments/domain/instruments";
 import { useInstruments } from "@/modules/instruments/ui/use-instruments";
 import { PLATFORM_SUGGESTIONS, TIMEFRAME_SUGGESTIONS } from "@/modules/trades/domain/constants";
-import { createDefaultSession, validateSession } from "../domain/schema";
+import { createDefaultSession, sessionForSave, validateSession } from "../domain/schema";
 import {
+  ACCOUNT_TYPE_LABELS,
   CHART_TYPE_OPTIONS,
+  SESSION_KIND_LABELS,
   PROP_TEMPLATES,
   RISK_MODEL_LABELS,
   SESSION_STATUS_LABELS,
   riskValueUnit,
+  sessionKind,
   type BacktestSession,
   type ChartType,
   type CrossTrading,
+  type ForwardAccountType,
+  type ForwardInfo,
+  type SessionKind,
   type PropRules,
   type RiskModel,
   type SessionStatus,
 } from "../domain/types";
-import { saveSession, useSession } from "../infrastructure/sessions.repo";
+import { saveSession, useSession, useSessions } from "../infrastructure/sessions.repo";
+
+const DEFAULT_SLIPPAGE = createDefaultSession("", "").slippageTicksPerSide;
 
 function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
   return (
@@ -64,9 +73,29 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
   const [submitted, setSubmitted] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const isEdit = !!initial;
+  const allSessions = useSessions();
+  const kind = sessionKind(s);
+  const forward = s.forward ?? { accountType: "sim" as ForwardAccountType };
+  const strategyNames = React.useMemo(
+    () => [...new Set((allSessions ?? []).filter((x) => x.id !== s.id).map((x) => x.strategyName.trim()).filter(Boolean))].sort(),
+    [allSessions, s.id],
+  );
 
   const patch = (p: Partial<BacktestSession>) => setS((cur) => ({ ...cur, ...p }));
-  const validation = React.useMemo(() => validateSession(s), [s]);
+  const patchForward = (p: Partial<ForwardInfo>) => setS((cur) => ({ ...cur, forward: { ...(cur.forward ?? { accountType: "sim" }), ...p } }));
+  /** Changes labels and filters only: stored trades are never touched. */
+  function setKind(next: SessionKind) {
+    setS((cur) => ({
+      ...cur,
+      kind: next,
+      ...(next === "forward" ? { forward: cur.forward ?? { accountType: "sim" } } : {}),
+      // Fills of a forward test already include slippage, so a new forward session starts at 0.
+      ...(!isEdit ? { slippageTicksPerSide: next === "forward" ? 0 : cur.slippageTicksPerSide === 0 ? DEFAULT_SLIPPAGE : cur.slippageTicksPerSide } : {}),
+    }));
+  }
+  /** What is saved: fields hidden by the current type are kept, so switching the type never deletes input. */
+  const toSave = React.useMemo<BacktestSession>(() => sessionForSave(s), [s]);
+  const validation = React.useMemo(() => validateSession(toSave), [toSave]);
   const err = (k: string) => (submitted ? validation.errors[k] : undefined);
 
   const symbolOptions = React.useMemo(() => (instruments ?? []).map((i) => i.symbol), [instruments]);
@@ -125,7 +154,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
     }
     setSaving(true);
     try {
-      await saveSession(s);
+      await saveSession(toSave);
       router.push(`/sessions/${s.id}`);
     } finally {
       setSaving(false);
@@ -148,11 +177,35 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
       <PageHeader title={isEdit ? `Edit ${initial.name}` : "New session"} description="Define the strategy under test, how it is risked and what it costs." />
 
       <Section title="General">
+        <div className="sm:col-span-2 lg:col-span-3">
+          <Label htmlFor="s-kind">Session type</Label>
+          <Segmented<SessionKind>
+            label="Session type"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: "backtest", label: SESSION_KIND_LABELS.backtest },
+              { value: "forward", label: SESSION_KIND_LABELS.forward },
+            ]}
+          />
+          <p id="s-kind" className="mt-1 text-xs text-muted-foreground">
+            {kind === "forward"
+              ? "A forward test trades the strategy in real time on a sim, evaluation, funded or live account."
+              : "A backtest replays the strategy on historical data."}{" "}
+            Changing the type only changes labels and filters, never your trades.
+          </p>
+        </div>
         <Field label="Session name" htmlFor="s-name" error={err("name")}>
           <Input id="s-name" value={s.name} onChange={(e) => patch({ name: e.target.value })} aria-invalid={!!err("name")} placeholder="ES opening range, Q1 2024" />
         </Field>
         <Field label="Strategy name" htmlFor="s-strategy" error={err("strategyName")}>
-          <Input id="s-strategy" value={s.strategyName} onChange={(e) => patch({ strategyName: e.target.value })} aria-invalid={!!err("strategyName")} />
+          <Input id="s-strategy" list="s-strategy-list" value={s.strategyName} onChange={(e) => patch({ strategyName: e.target.value })} aria-invalid={!!err("strategyName")} aria-describedby="s-strategy-hint" />
+          <datalist id="s-strategy-list">
+            {strategyNames.map((n) => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
+          <p id="s-strategy-hint" className="mt-1 text-[11px] text-muted-foreground">Use the same strategy name as its backtest to compare them.</p>
         </Field>
         <Field label="Strategy version" htmlFor="s-version">
           <Input id="s-version" value={s.strategyVersion ?? ""} onChange={(e) => patch({ strategyVersion: e.target.value || undefined })} placeholder="v1.0" />
@@ -202,21 +255,55 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
             ))}
           </Select>
         </Field>
-        <Field label="Platform" htmlFor="s-platform">
-          <Input id="s-platform" list="platforms" value={s.platform ?? ""} onChange={(e) => patch({ platform: e.target.value || undefined })} />
-          <datalist id="platforms">
-            {PLATFORM_SUGGESTIONS.map((p) => (
-              <option key={p} value={p} />
-            ))}
-          </datalist>
-        </Field>
-        <Field label="Data from" htmlFor="s-from" error={err("dataFrom")}>
-          <Input id="s-from" type="date" value={s.dataFrom ?? ""} onChange={(e) => patch({ dataFrom: e.target.value || undefined })} />
-        </Field>
-        <Field label="Data to" htmlFor="s-to" error={err("dataTo")}>
-          <Input id="s-to" type="date" value={s.dataTo ?? ""} onChange={(e) => patch({ dataTo: e.target.value || undefined })} aria-invalid={!!err("dataTo")} />
-        </Field>
+        {kind === "backtest" && (
+          <>
+            <Field label="Platform" htmlFor="s-platform">
+              <Input id="s-platform" list="platforms" value={s.platform ?? ""} onChange={(e) => patch({ platform: e.target.value || undefined })} />
+              <datalist id="platforms">
+                {PLATFORM_SUGGESTIONS.map((p) => (
+                  <option key={p} value={p} />
+                ))}
+              </datalist>
+            </Field>
+            <Field label="Data from" htmlFor="s-from" error={err("dataFrom")}>
+              <Input id="s-from" type="date" value={s.dataFrom ?? ""} onChange={(e) => patch({ dataFrom: e.target.value || undefined })} />
+            </Field>
+            <Field label="Data to" htmlFor="s-to" error={err("dataTo")}>
+              <Input id="s-to" type="date" value={s.dataTo ?? ""} onChange={(e) => patch({ dataTo: e.target.value || undefined })} aria-invalid={!!err("dataTo")} />
+            </Field>
+          </>
+        )}
       </Section>
+
+      {kind === "forward" && (
+        <Section title="Forward test account" description="Where the strategy is traded in real time.">
+          <Field label="Account type" htmlFor="f-type" error={err("forward.accountType")}>
+            <Select id="f-type" value={forward.accountType} onChange={(e) => patchForward({ accountType: e.target.value as ForwardAccountType })}>
+              {Object.entries(ACCOUNT_TYPE_LABELS).map(([v, l]) => (
+                <option key={v} value={v}>{l}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Broker / platform" htmlFor="f-broker">
+            <Input id="f-broker" list="platforms" value={forward.broker ?? ""} onChange={(e) => patchForward({ broker: e.target.value || undefined })} placeholder="ATAS + Rithmic" />
+            <datalist id="platforms">
+              {PLATFORM_SUGGESTIONS.map((p) => (
+                <option key={p} value={p} />
+              ))}
+            </datalist>
+          </Field>
+          <Field label="Account label" htmlFor="f-label">
+            <Input id="f-label" value={forward.accountLabel ?? ""} onChange={(e) => patchForward({ accountLabel: e.target.value || undefined })} autoComplete="off" />
+            <p className="mt-1 text-[11px] text-muted-foreground">A nickname. Never enter account numbers.</p>
+          </Field>
+          <Field label="Started on" htmlFor="f-from" error={err("forward.startedOn")}>
+            <Input id="f-from" type="date" value={forward.startedOn ?? ""} onChange={(e) => patchForward({ startedOn: e.target.value || undefined })} />
+          </Field>
+          <Field label="Ended on" htmlFor="f-to" error={err("forward.endedOn")}>
+            <Input id="f-to" type="date" value={forward.endedOn ?? ""} onChange={(e) => patchForward({ endedOn: e.target.value || undefined })} aria-invalid={!!err("forward.endedOn")} />
+          </Field>
+        </Section>
+      )}
 
       <Section title="Cross-trading" description="Analyze one contract and execute another of the same family, for example read the GC chart and trade MGC.">
         <label className="flex items-center gap-2 text-sm sm:col-span-2 lg:col-span-3">
@@ -273,6 +360,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         </Field>
         <Field label="Slippage per side (ticks)" htmlFor="s-slip" error={err("slippageTicksPerSide")}>
           <NumberInput id="s-slip" value={s.slippageTicksPerSide} onValue={(v) => patch({ slippageTicksPerSide: v ?? 0 })} />
+          {kind === "forward" && <p className="mt-1 text-[11px] text-muted-foreground">Keep this at 0 for a forward test: the fills already include slippage, and the app measures it from planned entries and stop exits.</p>}
         </Field>
         <Field label="Breakeven threshold (R)" htmlFor="s-be" error={err("breakevenThresholdR")}>
           <NumberInput id="s-be" value={s.breakevenThresholdR} onValue={(v) => patch({ breakevenThresholdR: v ?? 0 })} />

@@ -322,6 +322,52 @@ export function BarsChart({
   );
 }
 
+export interface GroupedBarSeries {
+  key: string;
+  label: string;
+  color: string;
+}
+
+/**
+ * Grouped columns: one bar per series in each category, on one value axis. Bars are separated by a 2px surface
+ * gap; the legend is the caller's (ChartLegend) and the tooltip lists every series of the hovered category.
+ */
+export function GroupedBarsChart({
+  data,
+  series,
+  valueFormat,
+  tipTitle,
+}: {
+  /** One row per category: `label` plus one numeric field per series key. */
+  data: ({ label: string } & Record<string, unknown>)[];
+  series: GroupedBarSeries[];
+  valueFormat: (v: number) => string;
+  tipTitle?: (d: { label: string }) => string;
+}) {
+  const hi = Math.max(0, ...data.flatMap((d) => series.map((s) => (typeof d[s.key] === "number" ? (d[s.key] as number) : 0))));
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <BarChart data={data} margin={MARGIN} barCategoryGap="18%" barGap={2}>
+        <CartesianGrid stroke={GRID} strokeDasharray="" vertical={false} />
+        <XAxis dataKey="label" tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: AXIS }} interval="preserveStartEnd" minTickGap={8} />
+        <YAxis type="number" domain={[0, hi > 0 ? hi * 1.15 : 1]} tick={AXIS_TICK} tickLine={false} axisLine={false} width={48} tickFormatter={valueFormat} />
+        <ReferenceLine y={0} stroke={AXIS} />
+        {tip((p) => {
+          const d = p.payload?.[0]?.payload as ({ label: string } & Record<string, unknown>) | undefined;
+          if (!d) return null;
+          return {
+            title: tipTitle ? tipTitle(d) : d.label,
+            rows: series.map((s) => ({ color: s.color, kind: "rect" as const, label: s.label, value: valueFormat(typeof d[s.key] === "number" ? (d[s.key] as number) : 0) })),
+          };
+        })}
+        {series.map((s) => (
+          <Bar key={s.key} dataKey={s.key} name={s.label} fill={s.color} maxBarSize={14} shape={VBarShape} isAnimationActive={false} stroke={SURFACE} strokeWidth={0} />
+        ))}
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
 /* ----------------------------------------------------------------------------
  * Lines / areas (2px lines, 10% area wash, crosshair tooltip, end dot)
  * -------------------------------------------------------------------------- */
@@ -359,7 +405,11 @@ export function LinesChart({
   step?: boolean;
   yWidth?: number;
 }) {
-  const last = data[data.length - 1];
+  // The end dot of each series sits on its own last point (series can be different lengths).
+  const lastOf = (key: string) => {
+    for (let i = data.length - 1; i >= 0; i--) if (typeof data[i][key] === "number") return data[i];
+    return undefined;
+  };
   return (
     <ResponsiveContainer width="100%" height="100%">
       <ComposedChart data={data} margin={{ ...MARGIN, right: 24 }}>
@@ -428,12 +478,12 @@ export function LinesChart({
             />
           ),
         )}
-        {last &&
-          series.map((s) =>
-            typeof last[s.key] === "number" ? (
-              <ReferenceDot key={`end-${s.key}`} x={last[xKey] as number | string} y={last[s.key] as number} r={4} fill={s.color} stroke={SURFACE} strokeWidth={2} ifOverflow="visible" />
-            ) : null,
-          )}
+        {series.map((s) => {
+          const last = lastOf(s.key);
+          return last ? (
+            <ReferenceDot key={`end-${s.key}`} x={last[xKey] as number | string} y={last[s.key] as number} r={4} fill={s.color} stroke={SURFACE} strokeWidth={2} ifOverflow="visible" />
+          ) : null;
+        })}
       </ComposedChart>
     </ResponsiveContainer>
   );

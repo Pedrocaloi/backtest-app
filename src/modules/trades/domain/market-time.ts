@@ -149,3 +149,22 @@ export function splitMarketTime(value: string): { date: string; time: string } {
 export function joinMarketTime(date: string, time: string): string {
   return date && time ? `${date}T${time}` : "";
 }
+
+/** The exchange timezone every market time is expressed in. */
+export const EXCHANGE_TIMEZONE = "America/New_York";
+
+/** `now` as a naive exchange-local market time ("YYYY-MM-DDTHH:mm", America/New_York). */
+export function marketTimeNow(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: EXCHANGE_TIMEZONE,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "00";
+  const hour = get("hour") === "24" ? "00" : get("hour");
+  return `${get("year")}-${get("month")}-${get("day")}T${hour}:${get("minute")}`;
+}

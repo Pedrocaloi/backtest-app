@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { analyze, closedTrade } from "@/test/fixtures";
+import { analyze, closedTrade, makeSession } from "@/test/fixtures";
+import { analyzeTrades } from "./analyzed";
+import { breakdown } from "./breakdowns";
 import { EMPTY_FILTERS, applyFilters, filtersFromParams, filtersToParams, isFiltered } from "./filters";
 
 const rows = analyze([
@@ -69,5 +71,44 @@ describe("filters <-> URL params", () => {
     const f = filtersFromParams(new URLSearchParams("dir=up&outcome=maybe&plan=idk"));
     expect(f).toEqual(EMPTY_FILTERS);
     expect(isFiltered(f)).toBe(false);
+  });
+});
+
+describe("session type filter", () => {
+  const legacy = makeSession({ id: "legacy", name: "Legacy" }); // no kind
+  const bt = makeSession({ id: "bt", name: "BT", kind: "backtest" });
+  const fw = makeSession({ id: "fw", name: "FW", kind: "forward", forward: { accountType: "sim" } });
+  const sessions = [legacy, bt, fw];
+  const trades = [
+    closedTrade("l", "2025-03-10T09:45", 5010, { sessionId: "legacy" }),
+    closedTrade("b", "2025-03-11T09:45", 5010, { sessionId: "bt" }),
+    closedTrade("f", "2025-03-12T09:45", 5010, { sessionId: "fw" }),
+  ];
+  const all = analyzeTrades(trades, sessions);
+
+  it("All keeps every session", () => {
+    expect(applyFilters(all, EMPTY_FILTERS)).toHaveLength(3);
+  });
+
+  it("Backtest includes legacy sessions without kind", () => {
+    expect(applyFilters(all, { ...EMPTY_FILTERS, sessionType: "backtest" }).map((r) => r.trade.id)).toEqual(["l", "b"]);
+  });
+
+  it("Forward keeps only forward sessions", () => {
+    expect(applyFilters(all, { ...EMPTY_FILTERS, sessionType: "forward" }).map((r) => r.trade.id)).toEqual(["f"]);
+  });
+
+  it("round-trips through the URL as ?type= and counts as an active filter", () => {
+    const f = { ...EMPTY_FILTERS, sessionType: "forward" as const };
+    expect(filtersToParams(f).get("type")).toBe("forward");
+    expect(filtersFromParams(new URLSearchParams("type=forward")).sessionType).toBe("forward");
+    expect(filtersFromParams(new URLSearchParams("type=bogus")).sessionType).toBe("all");
+    expect(filtersToParams(EMPTY_FILTERS).has("type")).toBe(false);
+    expect(isFiltered(f)).toBe(true);
+  });
+
+  it("adds a Session type breakdown dimension", () => {
+    const rows = breakdown(all, "sessionType");
+    expect(rows.map((r) => [r.label, r.count])).toEqual([["Backtest", 2], ["Forward test", 1]]);
   });
 });

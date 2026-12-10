@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/tabs";
 import { rOf, type AnalyzedTrade } from "@/modules/analytics/domain/analyzed";
 import { dailySeries, equityCurve } from "@/modules/analytics/domain/equity";
+import { R_BINS, rBinLabel, rBinOf, rHistogram } from "@/modules/analytics/domain/r-histogram";
 import { mean, median } from "@/shared/lib/stats";
 import { formatCompactCurrency, formatCurrency, formatNumber, formatPercent, formatR, MINUS } from "@/shared/lib/format";
 import { ChartCard } from "./chart-card";
@@ -250,27 +251,18 @@ export function PnlCalendar({ rows }: { rows: Rows }) {
 /* -------------------------------------------------------------------------- */
 /* 4. R distribution                                                          */
 /* -------------------------------------------------------------------------- */
-const R_BINS = Array.from({ length: 17 }, (_, i) => -3 + i * 0.5);
-const rBinLabel = (c: number) => (c <= -3 ? "≤−3" : c >= 5 ? "≥+5" : c === 0 ? "0" : `${c < 0 ? MINUS : "+"}${Math.abs(c)}`);
 
 export function RDistributionChart({ rows }: { rows: Rows }) {
   const rs = React.useMemo(() => rows.map(rOf), [rows]);
-  const counts = React.useMemo(() => {
-    const m = new Map<number, number>(R_BINS.map((b) => [b, 0]));
-    for (const r of rs) {
-      const c = Math.min(5, Math.max(-3, Math.round(r * 2) / 2));
-      m.set(c, (m.get(c) ?? 0) + 1);
-    }
-    return m;
-  }, [rs]);
+  const counts = React.useMemo(() => rHistogram(rs), [rs]);
   const avg = mean(rs);
   const med = median(rs);
-  const nearest = (v: number) => rBinLabel(Math.min(5, Math.max(-3, Math.round(v * 2) / 2)));
-  const data: BarDatum[] = R_BINS.map((b) => ({
+  const nearest = (v: number) => rBinLabel(rBinOf(v));
+  const data: BarDatum[] = R_BINS.map((b, i) => ({
     key: String(b),
     label: rBinLabel(b),
-    value: counts.get(b) ?? 0,
-    tip: [{ label: "Share", value: formatPercent((counts.get(b) ?? 0) / Math.max(1, rs.length)) }],
+    value: counts[i],
+    tip: [{ label: "Share", value: formatPercent(counts[i] / Math.max(1, rs.length)) }],
   }));
   return (
     <ChartCard

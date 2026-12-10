@@ -23,6 +23,21 @@ export interface CrossTrading {
   executionSymbol: string;
 }
 
+/** A session is a historical replay (backtest) or the strategy traded in real time (forward test). */
+export type SessionKind = "backtest" | "forward";
+export type ForwardAccountType = "sim" | "evaluation" | "funded" | "live";
+
+export interface ForwardInfo {
+  accountType: ForwardAccountType;
+  /** Free text, e.g. "ATAS + Rithmic". */
+  broker?: string;
+  /** A nickname only, never an account number. */
+  accountLabel?: string;
+  /** YYYY-MM-DD trading date. */
+  startedOn?: string;
+  endedOn?: string;
+}
+
 export interface BacktestSession {
   id: string;
   name: string;
@@ -51,6 +66,10 @@ export interface BacktestSession {
   tags: string[];
   notes?: string;
   isDemo?: boolean;
+  /** Absent means "backtest" (legacy sessions). Read it through `sessionKind`. */
+  kind?: SessionKind;
+  /** Only meaningful when kind === "forward". */
+  forward?: ForwardInfo;
   createdAt: string;
   updatedAt: string;
 }
@@ -92,6 +111,35 @@ export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
   completed: "Completed",
   archived: "Archived",
 };
+
+export const SESSION_KIND_LABELS: Record<SessionKind, string> = {
+  backtest: "Backtest",
+  forward: "Forward test",
+};
+
+export const ACCOUNT_TYPE_LABELS: Record<ForwardAccountType, string> = {
+  sim: "Sim / paper",
+  evaluation: "Evaluation (prop)",
+  funded: "Funded (prop)",
+  live: "Live (own capital)",
+};
+
+/** Read-time default: sessions stored before forward testing existed have no `kind` and are backtests. */
+export function sessionKind(session: Pick<BacktestSession, "kind"> | undefined | null): SessionKind {
+  return session?.kind === "forward" ? "forward" : "backtest";
+}
+
+export function isForwardSession(session: Pick<BacktestSession, "kind"> | undefined | null): boolean {
+  return sessionKind(session) === "forward";
+}
+
+/** "Forward test · Sim / paper" or "Backtest". */
+export function sessionKindLabel(session: Pick<BacktestSession, "kind" | "forward">): string {
+  if (sessionKind(session) === "forward" && session.forward) {
+    return `${SESSION_KIND_LABELS.forward} · ${ACCOUNT_TYPE_LABELS[session.forward.accountType]}`;
+  }
+  return SESSION_KIND_LABELS[sessionKind(session)];
+}
 
 /** "GC → MGC" when the session has cross-trading enabled, otherwise undefined. */
 export function crossPairLabel(session: Pick<BacktestSession, "crossTrading">): string | undefined {

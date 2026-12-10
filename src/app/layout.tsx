@@ -15,8 +15,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Backtest Journal",
-  description: "Local-first journal for manual futures backtest sessions: log trades, analyze statistics, run simulations.",
+  title: "Trading Journal",
+  description: "Local-first journal for manual futures backtests and forward tests: log trades, analyze statistics, compare forward results with the backtest.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

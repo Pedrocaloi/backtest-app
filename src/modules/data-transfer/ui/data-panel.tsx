@@ -284,7 +284,7 @@ function DemoBlock() {
   return (
     <Block title="Demo data">
       <p className="text-sm text-muted-foreground">
-        Two synthetic sessions (an ES opening-range strategy and an NQ VWAP strategy) with about 280 trades. Removing demo data leaves your own sessions untouched.
+        Four synthetic sessions (a gold backtest and its forward test, an ES opening-range strategy and an NQ VWAP strategy) with about 330 trades. Removing demo data leaves your own sessions untouched.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button

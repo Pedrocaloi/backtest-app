@@ -12,7 +12,7 @@ import { NotFound, PageHeader, PageSkeleton } from "@/shared/ui/primitives";
 import { newId, nowIso, todayLocalDate } from "@/shared/lib/id";
 import { useInstruments } from "@/modules/instruments/ui/use-instruments";
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
-import type { BacktestSession } from "@/modules/sessions/domain/types";
+import { sessionKind, type BacktestSession } from "@/modules/sessions/domain/types";
 import { useSession } from "@/modules/sessions/infrastructure/sessions.repo";
 import {
   CONFIDENCE_OPTIONS,
@@ -35,7 +35,7 @@ import {
   SETUP_GRADE_OPTIONS,
   TIMEFRAME_SUGGESTIONS,
 } from "../domain/constants";
-import { classifyMarketSession, datePart } from "../domain/market-time";
+import { classifyMarketSession, datePart, marketTimeNow } from "../domain/market-time";
 import { buildQuickExit, quickExitBlocker, type QuickExitKind } from "../domain/quick-exit";
 import type { Confidence, Direction, ExitLeg, Trade } from "../domain/types";
 import { tradeWarnings, validateTrade } from "../domain/validation";
@@ -82,7 +82,8 @@ function blankDraft(session: BacktestSession, instruments: InstrumentSpec[], pre
       : session.defaultSymbol;
   const inst = instruments.find((i) => i.symbol === symbol);
   const baseDate = previous ? datePart(previous.entryTime) : (session.dataFrom ?? todayLocalDate());
-  const entryTime = `${baseDate}T09:30`;
+  // Forward tests are logged live: default to now in exchange-local time.
+  const entryTime = sessionKind(session) === "forward" ? marketTimeNow() : `${baseDate}T09:30`;
   return {
     id: newId(),
     sessionId: session.id,
@@ -139,7 +140,7 @@ function normalize(d: Draft): Draft {
 
 function errorSection(key: string): string {
   if (/^(symbol|direction|entryTime|timeframe)/.test(key)) return "basics";
-  if (/^(entryPrice|contracts|entryType|stopLoss|takeProfit)/.test(key)) return "entry";
+  if (/^(entryPrice|plannedEntryPrice|contracts|entryType|stopLoss|takeProfit)/.test(key)) return "entry";
   if (/^(exits|exitTime)/.test(key)) return "exits";
   if (/^(maePrice|mfePrice)/.test(key)) return "excursion";
   if (/^(commission|slippageTicks)/.test(key)) return "costs";
@@ -426,6 +427,11 @@ function TradeForm({
             <F label="Entry price" htmlFor="t-entry" error={msg("entryPrice") ?? undefined} hint={warn("entryPrice")}>
               <NumberInput id="t-entry" value={fin(d.entryPrice)} onValue={(v) => patch({ entryPrice: v ?? NaN })} aria-invalid={!!msg("entryPrice")} />
             </F>
+            {(sessionKind(session) === "forward" || d.plannedEntryPrice !== undefined) && (
+              <F label="Planned entry (optional)" htmlFor="t-planned" error={msg("plannedEntryPrice")} hint="The price your plan called for. Lets the app measure entry slippage.">
+                <NumberInput id="t-planned" value={d.plannedEntryPrice} onValue={(v) => patch({ plannedEntryPrice: v })} aria-invalid={!!msg("plannedEntryPrice")} />
+              </F>
+            )}
             <F label="Stop loss" htmlFor="t-stop" error={msg("stopLoss")} hint={warn("stopLoss")}>
               <NumberInput id="t-stop" value={fin(d.stopLoss)} onValue={(v) => patch({ stopLoss: v ?? NaN })} aria-invalid={!!msg("stopLoss")} />
             </F>

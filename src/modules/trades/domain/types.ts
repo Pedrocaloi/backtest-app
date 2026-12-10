@@ -87,6 +87,8 @@ export interface Trade {
   timeframe?: string;
 
   entryPrice: number;
+  /** Price the plan called for; lets forward tests measure real entry slippage. */
+  plannedEntryPrice?: number;
   contracts: number;
   entryType: EntryType;
   stopLoss: number;

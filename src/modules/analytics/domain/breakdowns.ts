@@ -14,6 +14,7 @@ export type Dimension =
   | "crossPair"
   | "direction"
   | "session"
+  | "sessionType"
   | "marketSession"
   | "hour"
   | "weekday"
@@ -109,7 +110,15 @@ export const DIMENSIONS: DimensionDef[] = [
     labelFor: ident,
   },
   { id: "direction", label: "Direction", multi: false, keys: single((r) => r.trade.direction), labelFor: lbl("direction") },
-  { id: "session", label: "Backtest session", multi: false, keys: single((r) => r.sessionName), labelFor: ident },
+  { id: "session", label: "Session", multi: false, keys: single((r) => r.sessionName), labelFor: ident },
+  {
+    id: "sessionType",
+    label: "Session type",
+    multi: false,
+    keys: single((r) => r.sessionKind ?? "backtest"),
+    labelFor: (k) => (k === "forward" ? "Forward test" : "Backtest"),
+    order: orderBy(["backtest", "forward"]),
+  },
   {
     id: "marketSession",
     label: "Market session",

@@ -9,7 +9,7 @@ import { ConfirmDialog, DirectionLabel, EmptyState, OutcomeBadge, Signed } from 
 import { LinkButton } from "@/shared/ui/link-button";
 import { formatCurrency, formatDuration, formatPercent, formatPrice, formatR } from "@/shared/lib/format";
 import { annotateEquity } from "@/modules/analytics/domain/analyzed";
-import type { BacktestSession } from "@/modules/sessions/domain/types";
+import { sessionKind, type BacktestSession } from "@/modules/sessions/domain/types";
 import { computeTradeMetrics, type TradeMetrics } from "../domain/trade-math";
 import type { Trade } from "../domain/types";
 import { deleteTrades } from "../infrastructure/trades.repo";
@@ -79,7 +79,7 @@ export function TradesTable({ session, trades }: { session: BacktestSession; tra
     const base = trades.map((t) => ({ trade: t, m: computeTradeMetrics(t, session) }));
     const pct = new Map(
       annotateEquity(
-        base.filter((r) => r.m.isClosed).map((r) => ({ ...r, sessionName: session.name })),
+        base.filter((r) => r.m.isClosed).map((r) => ({ ...r, sessionName: session.name, sessionKind: sessionKind(session) })),
         () => session.startingBalance,
       ).map((r) => [r.trade.id, r] as const),
     );

@@ -18,8 +18,8 @@ import { TradesTable } from "@/modules/trades/ui/trades-table";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
 import { optionLabel } from "@/modules/trades/domain/constants";
 import { duplicateSession, setSessionStatus, useSession } from "../infrastructure/sessions.repo";
-import { RISK_MODEL_LABELS, SESSION_STATUS_LABELS, crossPairLabel, riskValueUnit } from "../domain/types";
-import { DeleteSessionDialog, statusTone } from "./sessions-list";
+import { ACCOUNT_TYPE_LABELS, RISK_MODEL_LABELS, type BacktestSession, SESSION_STATUS_LABELS, crossPairLabel, riskValueUnit, sessionKind } from "../domain/types";
+import { DeleteSessionDialog, SessionKindBadge, statusTone } from "./sessions-list";
 
 type Tab = "trades" | "analytics" | "charts" | "rules";
 
@@ -31,6 +31,14 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
       <div className="whitespace-pre-wrap text-sm text-muted-foreground">{children}</div>
     </Card>
   );
+}
+
+/** " · ATAS + Rithmic · Sim A · 2025-03-01 to 2025-04-25" for forward sessions, otherwise empty. */
+function forwardLine(session: BacktestSession): string {
+  const f = session.forward;
+  if (sessionKind(session) !== "forward" || !f) return "";
+  const range = f.startedOn || f.endedOn ? `${f.startedOn ?? "…"} to ${f.endedOn ?? "ongoing"}` : "";
+  return ["", f.broker, f.accountLabel, range].filter((x, i) => i === 0 || !!x).join(" · ");
 }
 
 export function SessionDetail({ sessionId }: { sessionId: string }) {
@@ -59,10 +67,11 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
         title={
           <span className="flex flex-wrap items-center gap-2">
             {session.name} <Badge tone={statusTone(session.status)}>{SESSION_STATUS_LABELS[session.status]}</Badge>
+            <SessionKindBadge session={session} />
             {session.isDemo && <Badge tone="info">Demo</Badge>}
           </span>
         }
-        description={`${session.strategyName}${session.strategyVersion ? ` ${session.strategyVersion}` : ""} · ${session.instruments.join(", ")}${crossPairLabel(session) ? ` (${crossPairLabel(session)})` : ""} · ${trades.length} trades${open > 0 ? ` (${open} open)` : ""}`}
+        description={`${session.strategyName}${session.strategyVersion ? ` ${session.strategyVersion}` : ""} · ${session.instruments.join(", ")}${crossPairLabel(session) ? ` (${crossPairLabel(session)})` : ""} · ${trades.length} trades${open > 0 ? ` (${open} open)` : ""}${forwardLine(session)}`}
         actions={
           <>
             <LinkButton href={`/sessions/${session.id}/trades/new`}>
@@ -153,10 +162,27 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
               <dd>
                 {session.chartType ? optionLabel("chartType", session.chartType) : "—"} / {session.platform ?? "—"}
               </dd>
-              <dt className="text-muted-foreground">Data range</dt>
-              <dd>
-                {session.dataFrom ?? "—"} to {session.dataTo ?? "—"}
-              </dd>
+              {sessionKind(session) === "forward" && session.forward ? (
+                <>
+                  <dt className="text-muted-foreground">Forward test</dt>
+                  <dd>
+                    {ACCOUNT_TYPE_LABELS[session.forward.accountType]}
+                    {session.forward.broker ? `, ${session.forward.broker}` : ""}
+                    {session.forward.accountLabel ? `, ${session.forward.accountLabel}` : ""}
+                  </dd>
+                  <dt className="text-muted-foreground">Period</dt>
+                  <dd>
+                    {session.forward.startedOn ?? "—"} to {session.forward.endedOn ?? "ongoing"}
+                  </dd>
+                </>
+              ) : (
+                <>
+                  <dt className="text-muted-foreground">Data range</dt>
+                  <dd>
+                    {session.dataFrom ?? "—"} to {session.dataTo ?? "—"}
+                  </dd>
+                </>
+              )}
               {session.tags.length > 0 && (
                 <>
                   <dt className="text-muted-foreground">Tags</dt>

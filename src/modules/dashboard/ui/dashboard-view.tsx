@@ -2,23 +2,48 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Plus } from "lucide-react";
 import { Badge, Card } from "@/components/ui/controls";
+import { Segmented } from "@/components/ui/tabs";
 import { DirectionLabel, EmptyState, OutcomeBadge, PageHeader, PageSkeleton, Signed, StatTile } from "@/shared/ui/primitives";
 import { LinkButton } from "@/shared/ui/link-button";
 import { formatCurrency, formatPercent, formatR, formatRatio } from "@/shared/lib/format";
+import { EMPTY_FILTERS, applyFilters, sessionTypeFromParam, type SessionTypeFilter } from "@/modules/analytics/domain/filters";
 import { computeMetrics } from "@/modules/analytics/domain/metrics";
+import { SESSION_TYPE_OPTIONS } from "@/modules/analytics/ui/filter-bar";
 import { resolveStartingBalance, useAnalysisData } from "@/modules/analytics/ui/use-analysis-data";
 import { EquityPair } from "@/modules/charts/ui/performance-charts";
 import { LoadDemoButton } from "@/modules/data-transfer/ui/demo-actions";
-import { SESSION_STATUS_LABELS, crossPairLabel } from "@/modules/sessions/domain/types";
-import { statusTone } from "@/modules/sessions/ui/sessions-list";
+import { SESSION_STATUS_LABELS, crossPairLabel, sessionKind } from "@/modules/sessions/domain/types";
+import { SessionKindBadge, statusTone } from "@/modules/sessions/ui/sessions-list";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
 import { formatMarketTimeDisplay } from "@/modules/trades/ui/trade-detail";
 
 export function DashboardView() {
-  const data = useAnalysisData();
+  const raw = useAnalysisData();
   const allTrades = useTrades();
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const sessionType = sessionTypeFromParam(params.get("type"));
+  const setSessionType = (v: SessionTypeFilter) => {
+    const next = new URLSearchParams(params.toString());
+    if (v === "all") next.delete("type");
+    else next.set("type", v);
+    const qs = next.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+  // The session type toggle narrows sessions and trades alike; every number below reads the narrowed set.
+  const data = React.useMemo(
+    () => ({
+      ...raw,
+      sessions: raw.sessions.filter((s) => sessionType === "all" || sessionKind(s) === sessionType),
+      analyzed: applyFilters(raw.analyzed, { ...EMPTY_FILTERS, sessionType }),
+    }),
+    [raw, sessionType],
+  );
+  const mixed = sessionType === "all" && raw.sessions.some((s) => sessionKind(s) === "forward") && raw.sessions.some((s) => sessionKind(s) === "backtest");
 
   const startingBalance = resolveStartingBalance({ sessionIds: [] }, data.sessions, data.settings);
   const metrics = React.useMemo(() => computeMetrics(data.analyzed, { startingBalance }), [data.analyzed, startingBalance]);
@@ -34,13 +59,13 @@ export function DashboardView() {
 
   if (data.loading || !allTrades) return <PageSkeleton />;
 
-  if (data.sessions.length === 0) {
+  if (raw.sessions.length === 0) {
     return (
       <div>
-        <PageHeader title="Dashboard" description="A local-first journal for manual futures backtests." />
+        <PageHeader title="Dashboard" description="A local-first journal for manual futures backtests and forward tests." />
         <EmptyState
-          title="Start your first backtest session"
-          description="A session holds one strategy test: its rules, instruments, risk model and every trade you log. Everything stays in this browser."
+          title="Start your first session"
+          description="A session holds one strategy test, a backtest or a forward test: its rules, instruments, risk model and every trade you log. Everything stays in this browser."
           actions={
             <>
               <LinkButton href="/sessions/new">
@@ -61,7 +86,7 @@ export function DashboardView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Dashboard"
-        description={`${data.sessions.length} sessions, ${allTrades.length} trades, ${metrics.n} closed.`}
+        description={`${data.sessions.length} sessions, ${allTrades.filter((t) => data.sessions.some((s) => s.id === t.sessionId)).length} trades, ${metrics.n} closed.`}
         actions={
           <LinkButton href="/sessions/new" variant="outline">
             <Plus data-icon="inline-start" />
@@ -69,6 +94,15 @@ export function DashboardView() {
           </LinkButton>
         }
       />
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-xs font-medium text-muted-foreground">Session type</span>
+        <Segmented<SessionTypeFilter> label="Session type" value={sessionType} onChange={setSessionType} options={SESSION_TYPE_OPTIONS} />
+        {mixed && (
+          <p role="note" className="text-xs text-muted-foreground">
+            Mixing backtest and forward results. Filter by type to separate them.
+          </p>
+        )}
+      </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatTile size="lg" label="Net P&L" value={hasClosed ? <Signed value={metrics.netPnl} format={(v) => formatCurrency(v)} /> : "—"} note={hasClosed ? `Return ${formatPercent(metrics.returnPct, 1, true)}` : undefined} />
         <StatTile size="lg" label="Win rate" value={hasClosed ? formatPercent(metrics.winRate) : "—"} note={hasClosed ? `${metrics.wins}W / ${metrics.losses}L / ${metrics.breakevens}BE` : undefined} />
@@ -151,6 +185,7 @@ export function DashboardView() {
                     {session.name}
                   </Link>
                   <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <SessionKindBadge session={session} />
                     <Badge tone={statusTone(session.status)}>{SESSION_STATUS_LABELS[session.status]}</Badge>
                     {count} trades
                     {crossPairLabel(session) && <span>· {crossPairLabel(session)}</span>}

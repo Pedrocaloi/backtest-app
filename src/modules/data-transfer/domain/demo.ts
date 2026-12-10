@@ -2,7 +2,7 @@ import { PRESET_BY_SYMBOL, chartSnapshotOf, roundToTick } from "@/modules/instru
 import { PROP_TEMPLATES, type BacktestSession } from "@/modules/sessions/domain/types";
 import { MISTAKE_OPTIONS, KEY_LEVEL_OPTIONS, ORDER_FLOW_SIGNAL_OPTIONS } from "@/modules/trades/domain/constants";
 import { addDays, addMinutes, classifyMarketSession, weekdayOfDate } from "@/modules/trades/domain/market-time";
-import { suggestPositionSize } from "@/modules/trades/domain/trade-math";
+import { computeTradeMetrics, suggestPositionSize } from "@/modules/trades/domain/trade-math";
 import type {
   DayType,
   Direction,
@@ -20,7 +20,12 @@ import type {
 import { mulberry32, pick, pickWeighted, randInt, randNormal, type Rng } from "@/shared/lib/prng";
 
 /** Gold first: it is the cross-trading showcase (analyze GC, execute MGC). */
-export const DEMO_SESSION_IDS = ["demo-session-mgc-london-ny", "demo-session-es-orb", "demo-session-nq-vwap"] as const;
+export const DEMO_SESSION_IDS = [
+  "demo-session-mgc-london-ny",
+  "demo-session-es-orb",
+  "demo-session-nq-vwap",
+  "demo-session-mgc-forward",
+] as const;
 
 /** True for sessions created by the demo loader (flagged, or one of the known demo ids). */
 export function isDemoSession(session: Pick<BacktestSession, "id" | "isDemo">): boolean {
@@ -85,6 +90,10 @@ interface Profile {
   /** Emotional state changes the win probability (worse when anxious or angry). */
   emotionEdge?: boolean;
 }
+
+/** Win-probability base of the forward demo, tuned so its expectancy lands near 70% of the backtest's. */
+const FORWARD_BASE_WIN_PROB = 0.4;
+const FORWARD_WIN_PROBS = [0.26, 0.29, 0.32, 0.35, 0.38, 0.41, 0.44, 0.47];
 
 const NEWS_TYPE_BY_NAME: Record<string, NewsType> = {
   CPI: "cpi",
@@ -240,6 +249,19 @@ const MGC: Profile = {
   newsWeights: [88, 4, 3, 5],
   newsNames: ["CPI", "NFP", "FOMC", "PPI", "Jobless claims"],
   emotionEdge: true,
+};
+
+/**
+ * Forward test of the gold strategy on a sim account: about one trade per day for eight weeks, a little worse
+ * than the backtest. Fills are real, so slippage is added to the generated trades afterwards (see `applyForwardFills`).
+ */
+const MGC_FORWARD: Profile = {
+  ...MGC,
+  key: "mgc-fwd",
+  sessionId: DEMO_SESSION_IDS[3],
+  tradesPerDayWeights: [88, 12, 0, 0],
+  baseWinProb: FORWARD_BASE_WIN_PROB,
+  calendarDays: 55, // 56 calendar days = 8 full weeks = 40 business days, whatever the weekday of the end date
 };
 
 const GRADE_ADJ: Record<SetupGrade, number> = { "A+": 0.08, A: 0.03, B: -0.02, C: -0.08 };
@@ -527,6 +549,75 @@ function makeTrades(rng: Rng, rx: Rng, p: Profile, days: DayContext[], nowIso: s
   }));
 }
 
+/**
+ * Turns generated trades into forward-test fills: about half carry the planned entry with 0-3 ticks of adverse
+ * entry slippage, and stop exits slip 0-2 ticks past the stop. MAE / MFE are widened so every trade stays valid.
+ */
+function applyForwardFills(rng: Rng, trades: Trade[]): Trade[] {
+  return trades.map((t) => {
+    const tick = t.instrumentSnapshot.tickSize;
+    const dir = t.direction === "long" ? 1 : -1;
+    let entryPrice = t.entryPrice;
+    let plannedEntryPrice: number | undefined;
+    if (rng() < 0.5) {
+      const slip = pickWeighted(rng, [0, 1, 2, 3], [30, 35, 25, 10]);
+      plannedEntryPrice = t.entryPrice;
+      entryPrice = roundToTick(t.entryPrice + dir * slip * tick, tick);
+    }
+    let maePrice = t.maePrice;
+    let mfePrice = t.mfePrice;
+    const exits = t.exits.map((leg) => {
+      if (leg.reason !== "stop") return leg;
+      const slip = pickWeighted(rng, [0, 1, 2], [45, 35, 20]);
+      const price = roundToTick(t.stopLoss - dir * slip * tick, tick);
+      if (maePrice !== undefined) maePrice = dir === 1 ? Math.min(maePrice, price) : Math.max(maePrice, price);
+      return { ...leg, price };
+    });
+    if (mfePrice !== undefined) mfePrice = dir === 1 ? Math.max(mfePrice, entryPrice) : Math.min(mfePrice, entryPrice);
+    return { ...t, entryPrice, ...(plannedEntryPrice !== undefined ? { plannedEntryPrice } : {}), exits, maePrice, mfePrice };
+  });
+}
+
+/** Mean R of the closed trades of a session (used to tune the forward demo against its backtest). */
+function meanR(trades: readonly Trade[], session: BacktestSession): number {
+  const rs = trades
+    .map((t) => computeTradeMetrics(t, session))
+    .filter((m) => m.isClosed && m.rMultiple !== null)
+    .map((m) => m.rMultiple as number);
+  return rs.length > 0 ? rs.reduce((a, b) => a + b, 0) / rs.length : 0;
+}
+
+/** Forward demo target: expectancy about 70% of the backtest, so the Compare page reads "Degraded". */
+const FORWARD_TARGET_RATIO = 0.7;
+
+/**
+ * Forward demo trades. Eight weeks of one-a-day trading is a small, noisy sample, so a plain draw could land
+ * anywhere relative to the backtest. The generator therefore tries a fixed grid of win probabilities and seeds
+ * (all deterministic) and keeps the realistic draw whose expectancy is closest to 70% of the backtest's.
+ */
+function generateForwardTrades(seed: number, days: string[], session: BacktestSession, nowIso: string, backtestExpectancyR: number): Trade[] {
+  const target = backtestExpectancyR * FORWARD_TARGET_RATIO;
+  let best: { trades: Trade[]; distance: number } | null = null;
+  for (let k = 0; k < 40; k++) {
+    for (const winProb of FORWARD_WIN_PROBS) {
+      const profile: Profile = { ...MGC_FORWARD, baseWinProb: winProb };
+      const rng = mulberry32(seed + 32452843 + k * 977);
+      const raw = makeTrades(rng, mulberry32(seed + 505 + k), profile, buildDays(rng, profile, days), nowIso, session.checklist, session.timeframes);
+      const trades = applyForwardFills(mulberry32(seed + 404 + k), raw);
+      const wins = trades.filter((t) => (computeTradeMetrics(t, session).rMultiple ?? 0) > 0.1).length;
+      const winRate = wins / trades.length;
+      const realistic = winRate >= 0.395 && winRate <= 0.55 && trades.some((t) => t.exits.length > 1) && trades.filter((t) => t.followedPlan).length / trades.length >= 0.78;
+      if (!realistic) continue;
+      const distance = Math.abs(meanR(trades, session) - target);
+      if (!best || distance < best.distance) best = { trades, distance };
+    }
+  }
+  if (best) return best.trades;
+  // No candidate passed the realism filter (not expected): fall back to the untuned draw.
+  const rng = mulberry32(seed + 32452843);
+  return applyForwardFills(mulberry32(seed + 404), makeTrades(rng, mulberry32(seed + 505), MGC_FORWARD, buildDays(rng, MGC_FORWARD, days), nowIso, session.checklist, session.timeframes));
+}
+
 const shiftIso = (iso: string, ms: number): string => {
   const t = Date.parse(iso);
   return Number.isFinite(t) ? new Date(t + ms).toISOString() : iso;
@@ -537,7 +628,10 @@ export function generateDemoData(opts: DemoOptions): DemoData {
   const dates = businessDays(opts.endDate, ES.calendarDays);
   const firstDate = dates[0];
   const lastDate = dates[dates.length - 1];
-  const gold = businessDays(opts.endDate, MGC.calendarDays);
+  // The gold backtest ends exactly 8 weeks (a whole number of weeks, so its trades only move in date) before the
+  // forward test starts; the forward test then runs up to the end date.
+  const gold = businessDays(addDays(opts.endDate, -56), MGC.calendarDays);
+  const goldForward = businessDays(opts.endDate, MGC_FORWARD.calendarDays);
 
   const sessionGold: BacktestSession = {
     id: MGC.sessionId,
@@ -568,6 +662,42 @@ export function generateDemoData(opts: DemoOptions): DemoData {
     notes: "Demo data: synthetic trades generated locally. Safe to delete from Settings.",
     isDemo: true,
     createdAt: opts.nowIso,
+    updatedAt: opts.nowIso,
+  };
+  const sessionForward: BacktestSession = {
+    id: MGC_FORWARD.sessionId,
+    name: "Gold London/NY — forward test (sim)",
+    strategyName: sessionGold.strategyName,
+    strategyVersion: sessionGold.strategyVersion,
+    kind: "forward",
+    forward: {
+      accountType: "sim",
+      broker: "ATAS + Rithmic",
+      accountLabel: "Sim A",
+      startedOn: goldForward[0],
+      endedOn: goldForward[goldForward.length - 1],
+    },
+    hypothesis: "The backtested order-block edge survives real-time execution: real fills, real slippage, real discipline.",
+    entryRules: sessionGold.entryRules,
+    exitRules: sessionGold.exitRules,
+    checklist: [...sessionGold.checklist],
+    instruments: ["MGC"],
+    defaultSymbol: "MGC",
+    timeframes: ["5m", "1m"],
+    chartType: "time",
+    platform: "ATAS",
+    startingBalance: 50000,
+    riskModel: "fixed-dollar",
+    riskValue: 300,
+    commissionPerContractRT: 1.3,
+    slippageTicksPerSide: 0, // fills already include slippage
+    breakevenThresholdR: 0.1,
+    crossTrading: { enabled: true, chartSymbol: "GC", executionSymbol: "MGC" },
+    status: "active",
+    tags: ["demo", "gold", "forward"],
+    notes: "Demo data: synthetic trades generated locally. Safe to delete from Settings.",
+    isDemo: true,
+    createdAt: shiftIso(opts.nowIso, 1),
     updatedAt: opts.nowIso,
   };
   const sessionA: BacktestSession = {
@@ -636,5 +766,9 @@ export function generateDemoData(opts: DemoOptions): DemoData {
   const tradesA = makeTrades(rngA, mulberry32(seed + 101), ES, buildDays(rngA, ES, dates), opts.nowIso, sessionA.checklist, sessionA.timeframes);
   const tradesB = makeTrades(rngB, mulberry32(seed + 202), NQ, buildDays(rngB, NQ, dates), opts.nowIso, sessionB.checklist, sessionB.timeframes);
   const tradesG = makeTrades(rngG, mulberry32(seed + 303), MGC, buildDays(rngG, MGC, gold), opts.nowIso, sessionGold.checklist, sessionGold.timeframes);
-  return { sessions: [sessionGold, sessionA, sessionB], trades: [...tradesG, ...tradesA, ...tradesB] };
+  const tradesF = generateForwardTrades(seed, goldForward, sessionForward, opts.nowIso, meanR(tradesG, sessionGold));
+  return {
+    sessions: [sessionGold, sessionA, sessionB, sessionForward],
+    trades: [...tradesG, ...tradesA, ...tradesB, ...tradesF],
+  };
 }

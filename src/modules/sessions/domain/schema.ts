@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BacktestSession, PropRules } from "./types";
+import { sessionKind, type BacktestSession, type PropRules } from "./types";
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
 
@@ -18,6 +18,14 @@ export const crossTradingSchema = z.object({
   enabled: z.boolean(),
   chartSymbol: z.string(),
   executionSymbol: z.string(),
+});
+
+export const forwardInfoSchema = z.object({
+  accountType: z.enum(["sim", "evaluation", "funded", "live"]),
+  broker: z.string().optional(),
+  accountLabel: z.string().optional(),
+  startedOn: dateStr.optional(),
+  endedOn: dateStr.optional(),
 });
 
 export const sessionSchema = z
@@ -49,6 +57,8 @@ export const sessionSchema = z
     tags: z.array(z.string()),
     notes: z.string().optional(),
     isDemo: z.boolean().optional(),
+    kind: z.enum(["backtest", "forward"]).optional(),
+    forward: forwardInfoSchema.optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
   })
@@ -56,8 +66,12 @@ export const sessionSchema = z
     if (!s.instruments.includes(s.defaultSymbol)) {
       ctx.addIssue({ code: "custom", path: ["defaultSymbol"], message: "Default symbol must be one of the allowed instruments" });
     }
-    if (s.dataFrom && s.dataTo && s.dataTo < s.dataFrom) {
+    // The data range is hidden for forward sessions (kept, never edited there), so it must not block saving.
+    if (s.kind !== "forward" && s.dataFrom && s.dataTo && s.dataTo < s.dataFrom) {
       ctx.addIssue({ code: "custom", path: ["dataTo"], message: "End date is before start date" });
+    }
+    if (s.kind === "forward" && s.forward?.startedOn && s.forward.endedOn && s.forward.endedOn < s.forward.startedOn) {
+      ctx.addIssue({ code: "custom", path: ["forward", "endedOn"], message: "End date is before start date" });
     }
     if (s.crossTrading?.enabled) {
       if (!s.crossTrading.chartSymbol) {
@@ -98,6 +112,15 @@ export function createDefaultSession(id: string, nowIso: string): BacktestSessio
     createdAt: nowIso,
     updatedAt: nowIso,
   };
+}
+
+/**
+ * The session as persisted: the type is made explicit and a forward session always carries its account info.
+ * Fields of the other type (data range, forward info) are kept so toggling the type never destroys user input.
+ */
+export function sessionForSave(s: BacktestSession): BacktestSession {
+  if (sessionKind(s) === "forward") return { ...s, kind: "forward", forward: s.forward ?? { accountType: "sim" } };
+  return { ...s, kind: "backtest" };
 }
 
 export function validateSession(session: unknown): { ok: boolean; errors: Record<string, string> } {

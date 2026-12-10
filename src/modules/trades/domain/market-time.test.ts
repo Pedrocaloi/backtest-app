@@ -4,6 +4,7 @@ import {
   addMinutes,
   classifyMarketSession,
   isRTH,
+  marketTimeNow,
   minutesBetween,
   parseMarketTime,
   tradingDate,
@@ -84,5 +85,20 @@ describe("durations", () => {
   it("derives weekday from the date", () => {
     expect(weekdayOf("2025-03-10T09:30")).toBe(1);
     expect(weekdayOf("2025-03-14T09:30")).toBe(5);
+  });
+});
+
+describe("marketTimeNow", () => {
+  it("formats an instant as naive America/New_York time (EST)", () => {
+    expect(marketTimeNow(new Date("2025-01-15T14:35:00Z"))).toBe("2025-01-15T09:35");
+  });
+
+  it("follows daylight saving time (EDT)", () => {
+    expect(marketTimeNow(new Date("2025-07-15T14:35:00Z"))).toBe("2025-07-15T10:35");
+  });
+
+  it("rolls the date back across midnight", () => {
+    expect(marketTimeNow(new Date("2025-01-15T03:05:00Z"))).toBe("2025-01-14T22:05");
+    expect(marketTimeNow(new Date("2025-01-15T05:00:00Z"))).toBe("2025-01-15T00:00");
   });
 });

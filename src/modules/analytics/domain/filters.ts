@@ -5,7 +5,16 @@ export type OutcomeFilter = "all" | "win" | "loss" | "breakeven";
 export type PlanFilter = "all" | "yes" | "no";
 export type DirectionFilter = "all" | "long" | "short";
 
+/** Which kind of session the rows come from. Legacy sessions without `kind` count as backtests. */
+export type SessionTypeFilter = "all" | "backtest" | "forward";
+
+export function sessionTypeFromParam(v: string | null): SessionTypeFilter {
+  return v === "backtest" || v === "forward" ? v : "all";
+}
+
 export interface AnalyticsFilters {
+  /** Session type: all, backtests or forward tests. */
+  sessionType: SessionTypeFilter;
   sessionIds: string[];
   dateFrom: string; // trading date, "" = open
   dateTo: string;
@@ -24,6 +33,7 @@ export interface AnalyticsFilters {
 }
 
 export const EMPTY_FILTERS: AnalyticsFilters = {
+  sessionType: "all",
   sessionIds: [],
   dateFrom: "",
   dateTo: "",
@@ -42,6 +52,7 @@ export const EMPTY_FILTERS: AnalyticsFilters = {
 export function applyFilters(rows: readonly AnalyzedTrade[], f: AnalyticsFilters): AnalyzedTrade[] {
   return rows.filter((r) => {
     const t = r.trade;
+    if (f.sessionType !== "all" && (r.sessionKind ?? "backtest") !== f.sessionType) return false;
     if (f.sessionIds.length && !f.sessionIds.includes(t.sessionId)) return false;
     if (f.dateFrom && r.m.tradingDate < f.dateFrom) return false;
     if (f.dateTo && r.m.tradingDate > f.dateTo) return false;
@@ -75,6 +86,7 @@ export function filtersFromParams(p: ParamReader): AnalyticsFilters {
   const outcome = p.get("outcome");
   const plan = p.get("plan");
   return {
+    sessionType: sessionTypeFromParam(p.get("type")),
     sessionIds: list(p.get("sessions")),
     dateFrom: p.get("from") ?? "",
     dateTo: p.get("to") ?? "",
@@ -94,6 +106,7 @@ export function filtersFromParams(p: ParamReader): AnalyticsFilters {
 export function filtersToParams(f: AnalyticsFilters): URLSearchParams {
   const p = new URLSearchParams();
   const setList = (k: string, v: string[]) => v.length && p.set(k, v.join(","));
+  if (f.sessionType !== "all") p.set("type", f.sessionType);
   setList("sessions", f.sessionIds);
   if (f.dateFrom) p.set("from", f.dateFrom);
   if (f.dateTo) p.set("to", f.dateTo);

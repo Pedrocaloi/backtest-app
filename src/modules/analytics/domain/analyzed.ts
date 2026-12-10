@@ -1,4 +1,4 @@
-import type { BacktestSession } from "@/modules/sessions/domain/types";
+import { sessionKind, type BacktestSession, type SessionKind } from "@/modules/sessions/domain/types";
 import { computeTradeMetrics, type PnlBasis, type TradeMetrics } from "@/modules/trades/domain/trade-math";
 import type { Trade } from "@/modules/trades/domain/types";
 
@@ -8,6 +8,8 @@ export interface AnalyzedTrade {
   /** Metrics computed on the active P&L basis (executed contract by default). */
   m: TradeMetrics;
   sessionName: string;
+  /** Backtest or forward test, resolved from the session (legacy sessions are backtests). */
+  sessionKind: SessionKind;
   /** Session equity right before this trade: starting balance + net P&L of the session's earlier closed trades. */
   equityBefore: number;
   /** Initial risk in dollars / equityBefore (null when equity is not positive). */
@@ -58,7 +60,7 @@ export function analyzeTrades(
     if (!session) continue;
     const m = computeTradeMetrics(trade, session, { basis: opts.basis });
     if (!m.isClosed) continue;
-    base.push({ trade, m, sessionName: session.name });
+    base.push({ trade, m, sessionName: session.name, sessionKind: sessionKind(session) });
   }
   return annotateEquity(base, (sid) => byId.get(sid)?.startingBalance ?? 0);
 }

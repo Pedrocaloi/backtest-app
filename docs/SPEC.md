@@ -6,7 +6,7 @@ All UI copy is English. Option labels live in one constants file per module so t
 
 ---
 
-> **Update:** the cross-trading, Notion-field, Gallery and demo-data deltas are specified in [SPEC-v2.md](./SPEC-v2.md) and implemented; read both together.
+> **Update:** the cross-trading, Notion-field, Gallery and demo-data deltas are specified in [SPEC-v2.md](./SPEC-v2.md) and implemented; read both together. The forward-testing and Compare deltas are in [SPEC-v3.md](./SPEC-v3.md) (implemented as well).
 
 ---
 

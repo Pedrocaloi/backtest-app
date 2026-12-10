@@ -5,8 +5,9 @@ import { TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/controls";
 import { OutcomeBadge, Signed } from "@/shared/ui/primitives";
-import { formatCurrency, formatDuration, formatNumber, formatPercent, formatR } from "@/shared/lib/format";
+import { formatCurrency, formatDuration, formatNumber, formatPercent, formatR, formatTicks } from "@/shared/lib/format";
 import type { BacktestSession } from "@/modules/sessions/domain/types";
+import { measureSlippage } from "../domain/slippage";
 import { computeTradeMetrics, isCrossTraded, type TradeMetrics } from "../domain/trade-math";
 import type { Trade } from "../domain/types";
 import { TradeLadder } from "./trade-ladder";
@@ -51,6 +52,7 @@ export function TradePreview({
     }
   }, [draft, session, equity, ready]);
   const sessionEquity = equity > 0 ? equity : null;
+  const entrySlippage = ready && draft.plannedEntryPrice !== undefined && Number.isFinite(draft.plannedEntryPrice) ? measureSlippage({ ...draft, exits: [] }).entry : null;
 
   return (
     <Card className="p-4">
@@ -65,6 +67,7 @@ export function TradePreview({
             </Row>
             <Row label="Risk in dollars">{Number.isFinite(draft.contracts) ? formatCurrency(m.riskDollars, { sign: false }) : "Set contracts"}</Row>
             {Number.isFinite(draft.contracts) && sessionEquity !== null && <Row label="Risk % of equity">{formatPercent(m.riskDollars / sessionEquity, 2)}</Row>}
+            {entrySlippage !== null && <Row label="Entry slippage">{formatTicks(entrySlippage, { sign: true })}</Row>}
             <Row label="Planned R:R">{m.plannedRR === null ? "No target" : `${formatNumber(m.plannedRR, 2)} : 1`}</Row>
             <Row label="Suggested size">
               {m.positionSizeSuggestion === null ? (

@@ -36,8 +36,8 @@ export function NoTradesState({ hasSessions }: { hasSessions: boolean }) {
       title={hasSessions ? "No closed trades yet" : "Nothing to analyze yet"}
       description={
         hasSessions
-          ? "Log a trade with at least one exit leg and it will show up here. Or load demo data to explore every screen with ~280 realistic synthetic trades."
-          : "Create a backtest session and start logging trades, or load demo data to explore every screen with ~280 realistic synthetic trades."
+          ? "Log a trade with at least one exit leg and it will show up here. Or load demo data to explore every screen with ~330 realistic synthetic trades."
+          : "Create a session and start logging trades, or load demo data to explore every screen with ~330 realistic synthetic trades."
       }
       actions={
         <>

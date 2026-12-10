@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
 import { computeMetrics } from "@/modules/analytics/domain/metrics";
+import { buildComparison, comparableStrategies, normalizeStrategyName } from "@/modules/analytics/domain/compare";
+import { measureSlippage } from "@/modules/trades/domain/slippage";
 import { PRESET_BY_SYMBOL, isOnTick } from "@/modules/instruments/domain/instruments";
-import { DEFAULT_SETTINGS } from "@/modules/sessions/domain/types";
+import { DEFAULT_SETTINGS, sessionKind } from "@/modules/sessions/domain/types";
 import { breakdown } from "@/modules/analytics/domain/breakdowns";
 import { isCrossTraded } from "@/modules/trades/domain/trade-math";
 import { validateTrade } from "@/modules/trades/domain/validation";
@@ -28,7 +30,7 @@ const HEADER = "symbol,direction,entryTime,exitTime,entryPrice,exitPrice,contrac
 describe("CSV", () => {
   it("has the specified columns", () => {
     expect(CSV_COLUMNS.join(",")).toBe(
-      "symbol,chartSymbol,direction,entryTime,exitTime,entryPrice,exitPrice,contracts,stopLoss,takeProfit,maePrice,mfePrice,commission,slippageTicks,entryType,setup,setupGrade,marketSession,marketCondition,dayType,openType,htfBias,locationVsValue,locationVsVwap,keyLevels,orderFlowSignals,exitReason,followedPlan,mistakes,confidence,tags,notes",
+      "symbol,chartSymbol,direction,entryTime,exitTime,entryPrice,exitPrice,contracts,stopLoss,takeProfit,maePrice,mfePrice,commission,slippageTicks,entryType,setup,setupGrade,marketSession,marketCondition,dayType,openType,htfBias,locationVsValue,locationVsVwap,keyLevels,orderFlowSignals,exitReason,followedPlan,mistakes,confidence,tags,notes,plannedEntryPrice",
     );
   });
 
@@ -289,7 +291,7 @@ describe("demo data", () => {
     expect(again).toEqual(demo);
   });
 
-  it("creates the three flagged sessions with realistic sizes", () => {
+  it("creates the four flagged sessions with realistic sizes", () => {
     expect(demo.sessions.map((s) => s.id)).toEqual([...DEMO_SESSION_IDS]);
     expect(demo.sessions.every((s) => s.isDemo)).toBe(true);
     const mgc = demo.trades.filter((t) => t.sessionId === DEMO_SESSION_IDS[0]);
@@ -482,11 +484,117 @@ describe("MGC cross-trading demo session", () => {
     const once = replaceDemoData(user, demo);
     const twice = replaceDemoData(once, generateDemoData({ endDate: "2025-06-13", nowIso: NOW }));
     expect(twice).toEqual(once);
-    expect(once.sessions.filter(isDemoSession)).toHaveLength(3);
+    expect(once.sessions.filter(isDemoSession)).toHaveLength(4);
     expect(once.sessions.find((s) => s.id === "mine")).toBeDefined();
     expect(once.trades.find((t) => t.id === "my-trade")).toBeDefined();
     expect(once.trades).toHaveLength(demo.trades.length + 1);
     const stale = replaceDemoData({ sessions: demo.sessions.slice(0, 1), trades: demo.trades.slice(0, 5) }, demo);
     expect(stale.trades).toHaveLength(demo.trades.length);
   });
+});
+
+describe("planned entry price in CSV", () => {
+  it("round-trips plannedEntryPrice", () => {
+    const t = makeTrade({
+      id: "p1",
+      plannedEntryPrice: 4999.75,
+      entryPrice: 5000,
+      exits: [{ price: 5010, contracts: 1, time: "2025-03-10T10:10", reason: "target" }],
+      takeProfit: 5010,
+    });
+    const text = tradesToCsv([t]);
+    expect(text.split("\n")[0].split(",")).toContain("plannedEntryPrice");
+    const r = parseTradesCsv(text, ctx());
+    expect(r.errors).toEqual([]);
+    expect(r.trades[0].plannedEntryPrice).toBe(4999.75);
+  });
+
+  it("imports old files without the column and leaves the field unset", () => {
+    const text = `${HEADER}\nES,long,2025-03-10T09:45,2025-03-10T10:10,5000,5010,1,4995,,,,ORB,,,,`;
+    const r = parseTradesCsv(text, ctx());
+    expect(r.errors).toEqual([]);
+    expect(r.trades[0].plannedEntryPrice).toBeUndefined();
+    expect("plannedEntryPrice" in r.trades[0]).toBe(false);
+  });
+
+  it("reports a non-numeric plannedEntryPrice", () => {
+    const r = parseTradesCsv(`${HEADER},plannedEntryPrice\nES,long,2025-03-10T09:45,2025-03-10T10:10,5000,5010,1,4995,,,,ORB,,,,,abc`, ctx());
+    expect(r.trades).toHaveLength(0);
+    expect(r.errors[0].messages.join(" ")).toContain("plannedEntryPrice");
+  });
+
+  it("keeps kind, forward info and plannedEntryPrice through a backup, and old backups import as backtests", () => {
+    const forward = makeSession({ id: "f1", kind: "forward", forward: { accountType: "evaluation", broker: "ATAS + Rithmic", accountLabel: "Eval 1", startedOn: "2025-03-01" } });
+    const trade = makeTrade({ id: "ft", sessionId: "f1", plannedEntryPrice: 4999.5 });
+    const legacy = makeSession({ id: "old" });
+    const text = serializeBackup(buildBackup({ exportedAt: NOW, sessions: [forward, legacy], trades: [trade], customInstruments: [], settings: null, attachments: [] }));
+    const parsed = parseBackup(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.backup.sessions[0].kind).toBe("forward");
+    expect(parsed.backup.sessions[0].forward).toEqual(forward.forward);
+    expect(parsed.backup.trades[0].plannedEntryPrice).toBe(4999.5);
+    expect(parsed.backup.sessions[1].kind).toBeUndefined();
+    expect(sessionKind(parsed.backup.sessions[1])).toBe("backtest");
+  });
+});
+
+describe("forward demo session", () => {
+  const demo = generateDemoData({ endDate: "2025-06-13", nowIso: NOW });
+  const forward = demo.sessions.find((s) => s.id === DEMO_SESSION_IDS[3])!;
+  const gold = demo.sessions[0];
+  const fTrades = demo.trades.filter((t) => t.sessionId === forward.id);
+
+  it("exists with the specified name, kind, account type and the gold strategy name", () => {
+    expect(forward.name).toBe("Gold London/NY — forward test (sim)");
+    expect(forward.kind).toBe("forward");
+    expect(forward.forward?.accountType).toBe("sim");
+    expect(forward.strategyName).toBe(gold.strategyName);
+    expect(forward.crossTrading).toEqual({ enabled: true, chartSymbol: "GC", executionSymbol: "MGC" });
+    expect(forward.slippageTicksPerSide).toBe(0);
+    expect(sessionKind(gold)).toBe("backtest");
+  });
+
+  it("has about 45 valid trades over about 8 weeks, dated after the backtest", () => {
+    expect(fTrades.length).toBeGreaterThanOrEqual(38);
+    expect(fTrades.length).toBeLessThanOrEqual(52);
+    for (const t of fTrades) expect(validateTrade(t).errors, t.id).toEqual({});
+    const dates = fTrades.map((t) => t.entryTime.slice(0, 10)).sort();
+    const span = (Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / 86_400_000;
+    expect(span).toBeGreaterThan(45);
+    expect(span).toBeLessThan(60);
+    expect(dates[0] > gold.dataTo!).toBe(true);
+    expect(dates[dates.length - 1] <= "2025-06-13").toBe(true);
+  });
+
+  it("measures realistic slippage: about half the trades have a planned entry, 0-3 adverse ticks; stops slip 0-2", () => {
+    const planned = fTrades.filter((t) => t.plannedEntryPrice !== undefined);
+    expect(planned.length / fTrades.length).toBeGreaterThan(0.3);
+    expect(planned.length / fTrades.length).toBeLessThan(0.7);
+    for (const t of planned) {
+      const s = measureSlippage(t).entry!;
+      expect(s).toBeGreaterThanOrEqual(-1e-9);
+      expect(s).toBeLessThanOrEqual(3 + 1e-9);
+    }
+    const stopSlips = fTrades.map((t) => measureSlippage(t).stop).filter((x): x is number => x !== null);
+    expect(stopSlips.length).toBeGreaterThan(5);
+    for (const s of stopSlips) {
+      expect(s).toBeGreaterThanOrEqual(-1e-9);
+      expect(s).toBeLessThanOrEqual(2 + 1e-9);
+    }
+  });
+
+  it("pairs with the MGC backtest on the Compare page and reads Degraded for any end date", () => {
+    const start = Date.UTC(2026, 11, 1);
+    const endDates = Array.from({ length: 90 }, (_, i) => new Date(start + i * 86_400_000).toISOString().slice(0, 10));
+    for (const endDate of endDates) {
+      const d = generateDemoData({ endDate, nowIso: NOW });
+      const rows = analyzeTrades(d.trades, d.sessions);
+      const options = comparableStrategies(rows, d.sessions);
+      expect(options.map((o) => o.label)).toContain("Order Block + Fibo");
+      const c = buildComparison(rows, d.sessions, normalizeStrategyName("Order Block + Fibo"))!;
+      expect(c.verdict.kind, endDate).toBe("degraded");
+      expect(c.verdict.ratio!).toBeGreaterThan(0.5);
+      expect(c.verdict.ratio!).toBeLessThan(0.8);
+    }
+  }, 60_000);
 });

@@ -51,6 +51,7 @@ export const CSV_COLUMNS = [
   "confidence",
   "tags",
   "notes",
+  "plannedEntryPrice",
 ] as const;
 
 export type CsvColumn = (typeof CSV_COLUMNS)[number];
@@ -102,6 +103,7 @@ export function tradesToCsv(trades: readonly Trade[]): string {
       confidence: t.confidence,
       tags: t.tags.join(LIST_SEPARATOR),
       notes: t.notes,
+      plannedEntryPrice: t.plannedEntryPrice,
     };
     return CSV_COLUMNS.map((c) => csvEscape(rec[c]));
   });
@@ -142,6 +144,7 @@ export function csvTemplate(): string {
     confidence: "4",
     tags: "demo",
     notes: "Example row - delete before importing",
+    plannedEntryPrice: "",
   };
   return Papa.unparse({ fields: [...CSV_COLUMNS], data: [CSV_COLUMNS.map((c) => example[c])] }, { newline: "\n" });
 }
@@ -264,6 +267,7 @@ export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportRe
     const mfePrice = parseNum(rec.mfePrice, "mfePrice", errs);
     const commission = parseNum(rec.commission, "commission", errs);
     const slippageTicks = parseNum(rec.slippageTicks, "slippageTicks", errs);
+    const plannedEntryPrice = parseNum(rec.plannedEntryPrice, "plannedEntryPrice", errs);
     const confidenceNum = parseNum(rec.confidence, "confidence", errs);
     if (entryPrice === undefined && !errs.some((e) => e.startsWith("entryPrice"))) errs.push("entryPrice is required");
     if (contracts === undefined && !errs.some((e) => e.startsWith("contracts"))) errs.push("contracts is required");
@@ -317,6 +321,7 @@ export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportRe
       exitTime: exitTimeRaw,
       timeframe: ctx.session.timeframes[0],
       entryPrice,
+      ...(plannedEntryPrice !== undefined ? { plannedEntryPrice } : {}),
       contracts,
       entryType,
       stopLoss,

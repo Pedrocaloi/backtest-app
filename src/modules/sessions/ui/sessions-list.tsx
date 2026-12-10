@@ -15,9 +15,21 @@ import { computeMetrics, type Metrics } from "@/modules/analytics/domain/metrics
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
 import { formatCurrency, formatPercent, formatR } from "@/shared/lib/format";
 import { deleteSession, duplicateSession, setSessionStatus, useSessions } from "../infrastructure/sessions.repo";
-import { SESSION_STATUS_LABELS, crossPairLabel, type BacktestSession, type SessionStatus } from "../domain/types";
+import { ACCOUNT_TYPE_LABELS, SESSION_KIND_LABELS, SESSION_STATUS_LABELS, crossPairLabel, sessionKind, type BacktestSession, type SessionStatus } from "../domain/types";
 
 type StatusFilter = "all" | SessionStatus;
+type TypeFilter = "all" | "backtest" | "forward";
+
+/** Backtest or Forward test badge; forward badges also show the account type. */
+export function SessionKindBadge({ session }: { session: Pick<BacktestSession, "kind" | "forward"> }) {
+  const forward = sessionKind(session) === "forward";
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Badge tone={forward ? "info" : "neutral"}>{forward ? SESSION_KIND_LABELS.forward : SESSION_KIND_LABELS.backtest}</Badge>
+      {forward && session.forward && <Badge tone="neutral">{ACCOUNT_TYPE_LABELS[session.forward.accountType]}</Badge>}
+    </span>
+  );
+}
 
 export function statusTone(s: SessionStatus): "pos" | "info" | "neutral" {
   return s === "active" ? "pos" : s === "completed" ? "info" : "neutral";
@@ -28,6 +40,7 @@ export function SessionsList() {
   const sessions = useSessions();
   const trades = useTrades();
   const [filter, setFilter] = React.useState<StatusFilter>("all");
+  const [typeFilter, setTypeFilter] = React.useState<TypeFilter>("all");
   const [removing, setRemoving] = React.useState<BacktestSession | null>(null);
 
   const stats = React.useMemo(() => {
@@ -46,13 +59,13 @@ export function SessionsList() {
 
   if (!sessions || !trades) return <PageSkeleton />;
 
-  const visible = sessions.filter((s) => filter === "all" || s.status === filter);
+  const visible = sessions.filter((s) => (filter === "all" || s.status === filter) && (typeFilter === "all" || sessionKind(s) === typeFilter));
 
   return (
     <div>
       <PageHeader
         title="Sessions"
-        description="One session is one strategy test over one block of historical data."
+        description="One session is one strategy test: a backtest over historical data, or a forward test traded in real time."
         actions={
           <LinkButton href="/sessions/new">
             <Plus data-icon="inline-start" />
@@ -76,9 +89,19 @@ export function SessionsList() {
         />
       ) : (
         <>
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+          <Segmented
+            label="Filter by type"
+            value={typeFilter}
+            onChange={setTypeFilter}
+            options={[
+              { value: "all", label: "All" },
+              { value: "backtest", label: "Backtest" },
+              { value: "forward", label: "Forward" },
+            ]}
+          />
           <Segmented
             label="Filter by status"
-            className="mb-3"
             value={filter}
             onChange={setFilter}
             options={[
@@ -88,11 +111,13 @@ export function SessionsList() {
               { value: "archived", label: "Archived" },
             ]}
           />
+          </div>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full min-w-[60rem] text-sm">
+            <table className="w-full min-w-[66rem] text-sm">
               <thead className="bg-muted text-xs text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2 text-left font-medium">Session</th>
+                  <th className="px-3 py-2 text-left font-medium">Type</th>
                   <th className="px-3 py-2 text-left font-medium">Status</th>
                   <th className="px-3 py-2 text-left font-medium">Instruments</th>
                   <th className="px-3 py-2 text-right font-medium">Trades</th>
@@ -119,6 +144,9 @@ export function SessionsList() {
                           {s.strategyVersion ? ` ${s.strategyVersion}` : ""}
                           {s.isDemo && " · demo"}
                         </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <SessionKindBadge session={s} />
                       </td>
                       <td className="px-3 py-2">
                         <Badge tone={statusTone(s.status)}>{SESSION_STATUS_LABELS[s.status]}</Badge>
@@ -166,8 +194,8 @@ export function SessionsList() {
                 })}
                 {visible.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-3 py-8 text-center text-muted-foreground">
-                      No sessions with this status.
+                    <td colSpan={10} className="px-3 py-8 text-center text-muted-foreground">
+                      No sessions match these filters.
                     </td>
                   </tr>
                 )}

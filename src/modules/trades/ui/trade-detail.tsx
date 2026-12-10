@@ -14,6 +14,8 @@ import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
 import { useSession } from "@/modules/sessions/infrastructure/sessions.repo";
 import { optionLabel } from "../domain/constants";
 import { computeTradeMetrics, isCrossTraded } from "../domain/trade-math";
+import { measuredSlippageTicks } from "../domain/slippage";
+import { sessionKind } from "@/modules/sessions/domain/types";
 import type { Trade } from "../domain/types";
 import { deleteTrades, duplicateTrade, useAttachments, useTrade, useTrades } from "../infrastructure/trades.repo";
 import { useBlobUrl, Thumb } from "./trade-form-parts";
@@ -68,6 +70,8 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
   if (!trade || !session || !siblings) return <PageSkeleton rows={3} />;
   const m = computeTradeMetrics(trade, session);
   const cross = isCrossTraded(trade);
+  // Fills are only real in a forward test; backtest exits sit on the plan, so there is nothing to measure.
+  const measuredSlip = sessionKind(session) === "forward" ? measuredSlippageTicks(trade) : null;
   const tick = trade.instrumentSnapshot.tickSize;
 
   return (
@@ -162,6 +166,8 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
             <h2 className="mb-1 text-sm font-semibold">Execution</h2>
             <dl>
               <Item label="Entry" value={`${formatPrice(trade.entryPrice, tick)} (${optionLabel("entryType", trade.entryType)})`} />
+              <Item label="Planned entry" value={trade.plannedEntryPrice !== undefined ? formatPrice(trade.plannedEntryPrice, tick) : undefined} />
+              <Item label="Measured slippage" value={measuredSlip !== null ? `${formatTicks(measuredSlip, { sign: true })} per side` : undefined} />
               <Item label="Stop" value={formatPrice(trade.stopLoss, tick)} />
               <Item label="Target" value={trade.takeProfit !== undefined ? formatPrice(trade.takeProfit, tick) : undefined} />
               <Item label="Contract" value={cross ? trade.chartSymbol + " → " + trade.symbol : trade.symbol} />

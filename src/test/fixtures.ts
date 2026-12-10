@@ -1,6 +1,6 @@
 import { annotateEquity, type AnalyzedTrade } from "@/modules/analytics/domain/analyzed";
 import { createDefaultSession } from "@/modules/sessions/domain/schema";
-import type { BacktestSession } from "@/modules/sessions/domain/types";
+import { sessionKind, type BacktestSession } from "@/modules/sessions/domain/types";
 import { computeTradeMetrics, type PnlBasis } from "@/modules/trades/domain/trade-math";
 import type { Trade } from "@/modules/trades/domain/types";
 
@@ -65,7 +65,7 @@ export function closedTrade(id: string, entryTime: string, exitPrice: number, ov
 
 export function analyze(trades: Trade[], session: BacktestSession = makeSession(), basis?: PnlBasis): AnalyzedTrade[] {
   const base = trades
-    .map((trade, i) => ({ trade: { ...trade, tradeNumber: trade.tradeNumber || i + 1 }, m: computeTradeMetrics(trade, session, { basis }), sessionName: session.name }))
+    .map((trade, i) => ({ trade: { ...trade, tradeNumber: trade.tradeNumber || i + 1 }, m: computeTradeMetrics(trade, session, { basis }), sessionName: session.name, sessionKind: sessionKind(session) }))
     .filter((r) => r.m.isClosed);
   return annotateEquity(base, () => session.startingBalance);
 }

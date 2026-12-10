@@ -1,6 +1,6 @@
-# Backtest Journal
+# Trading Journal
 
-A local-first web app for logging manual futures backtest sessions trade by trade and analyzing them: equity, expectancy, breakdowns, Monte Carlo, a stop/target optimizer and a prop-firm evaluation simulator. No account, no server, no network calls.
+A local-first web app for logging manual futures backtests and forward tests trade by trade and analyzing them: equity, expectancy, breakdowns, Monte Carlo, a stop/target optimizer, a prop-firm evaluation simulator, and a Compare page that checks whether a forward test matches its backtested edge. No account, no server, no network calls.
 
 > **Your data lives in this browser's IndexedDB.** Clearing site data, using a private window or switching browser profile removes it. Export a JSON backup regularly from **Settings > Data**.
 
@@ -18,12 +18,13 @@ Requires Node 20.9 or newer. Next.js 16 (App Router, Turbopack), TypeScript stri
 
 ## Feature tour
 
-- **Dashboard** headline KPIs, equity and drawdown, recent trades, sessions summary. The empty state offers demo data.
-- **Sessions** one session is one strategy test: rules, checklist, instruments, risk model (fixed dollar, percent of equity, fixed contracts), costs, optional prop rules. Duplicate, archive, delete (cascades to trades and screenshots).
+- **Dashboard** headline KPIs, equity and drawdown, recent trades, sessions summary, with an All / Backtest / Forward toggle (`?type=`). The empty state offers demo data.
+- **Sessions** one session is one strategy test, either a **backtest** or a **forward test** (see below): rules, checklist, instruments, risk model (fixed dollar, percent of equity, fixed contracts), costs, optional prop rules. Duplicate, archive, delete (cascades to trades and screenshots).
 - **Trade form** ten collapsible sections, a live preview (risk, R:R, suggested size, P&L, R, MAE/MFE) and a price ladder. `Ctrl+Enter` saves, `Ctrl+Shift+Enter` saves and starts the next trade. Paste or drop screenshots. In Exits, the "Stopped out" and "Target hit" buttons fill a single full-size exit leg at the stop or take profit (disabled until that price and the contracts are set).
 - **Trade detail** price ladder, execution, excursion, context, review, screenshot gallery with lightbox, previous/next.
 - **Session detail** KPI strip and tabs: sortable trades table (column picker, bulk delete), session-scoped Analytics and Charts, rules and notes.
 - **Analytics** four KPI groups with formula hints, 29 breakdown dimensions, mistakes cost, long vs short, Monte Carlo, stop/target optimizer, prop evaluation. Filters are stored in the URL.
+- **Compare** per strategy, backtest versus forward side by side in R, with a verdict, a confidence interval, two charts and a per-setup table (see below).
 - **Charts** 20 charts, each with a table view, expand and a "how to read" note.
 - **Gallery** screenshot cards (price ladder when a trade has no screenshot) with tabs All, Winners, Losers, the same URL filters as Analytics, lazy thumbnails and a Show more button past 60 cards.
 - **Settings** 31 CME instrument presets (editable commissions) plus custom instruments, defaults, JSON backup (merge or replace), CSV export and import with a per-row error report, demo data, danger zone.
@@ -35,6 +36,15 @@ Requires Node 20.9 or newer. Next.js 16 (App Router, Turbopack), TypeScript stri
 - Ratios and percentages (win rate, drawdown %, Kelly, probabilities) are stored as fractions 0-1 and formatted for display.
 - The instrument tick size and tick value are **frozen on each trade**, so editing an instrument never changes history.
 - **Open trades** (no exits) are saved but excluded from every statistic.
+
+## Forward testing and Compare
+
+A session is a **backtest** (historical replay, the default for every existing session) or a **forward test**: the strategy traded in real time on a sim, evaluation, funded or live account. Pick the type first in the session form; it only changes labels and filters, never stored trades. Forward sessions record account type, broker / platform, an account label (a nickname, never an account number) and the start and end dates, and default to 0 slippage because fills already include it.
+
+- **Planned entry.** Forward trades have an optional "Planned entry" price. Measured slippage is in ticks, positive meaning adverse: entry `(fill - planned) * dir / tick`, stop exits `(stop - leg price) * dir / tick` (quantity-weighted over legs with reason *stop*), and the per-trade value is the mean of the sides available. In a forward session the new-trade entry time defaults to now in America/New_York.
+- **Session type filter.** `?type=backtest|forward` in the filter bar applies to Analytics, Charts, Gallery and Dashboard; Session type is also a breakdown dimension.
+- **Compare (`/compare`).** Strategies pair by normalized strategy name (trim, lowercase, collapsed spaces), so give a forward session the same strategy name as its backtest. All numbers are in R. Verdict: fewer than 30 forward trades is "too few to judge"; otherwise forward / backtest expectancy of at least 0.8 is *in line*, 0.5 to 0.8 *degraded*, below 0.5 or not positive *diverging*; a non-positive backtest expectancy has *no edge to compare against*. A 95% interval for the forward mean R (`mean +/- 1.96 sd / sqrt(n)`) says whether the backtest expectancy is statistically compatible. The demo data includes a gold forward test that reads *Degraded*.
+- Backups carry `kind` and `forward` automatically, the trade CSV has an optional `plannedEntryPrice` column, and older backups and CSV files import as backtests. The product contract is in [docs/SPEC-v3.md](docs/SPEC-v3.md).
 
 ## Cross-trading
 
@@ -88,7 +98,7 @@ src/
   components/ui/       shadcn base-ui button, own native controls, dialog, tabs
   modules/<feature>/   domain (pure TypeScript, tested) / infrastructure (Dexie) / ui
   shared/              db, formatting, stats, PRNG, primitives
-docs/SPEC.md           the product contract
+docs/SPEC.md           the product contract (plus SPEC-v2.md and SPEC-v3.md deltas)
 ```
 
 Domain code has no React, Dexie or `window` access and never calls `Date.now()`, which keeps calculations deterministic and unit-testable.

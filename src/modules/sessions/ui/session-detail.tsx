@@ -6,6 +6,7 @@ import { Archive, ArchiveRestore, Copy, Pencil, Plus, Trash2 } from "lucide-reac
 import { Button } from "@/components/ui/button";
 import { Badge, Card } from "@/components/ui/controls";
 import { TabBar } from "@/components/ui/tabs";
+import { useFailure } from "@/shared/ui/failure-dialog";
 import { LinkButton } from "@/shared/ui/link-button";
 import { NotFound, PageHeader, PageSkeleton, Signed, StatTile } from "@/shared/ui/primitives";
 import { formatCurrency, formatNumber, formatPercent, formatR, formatRatio } from "@/shared/lib/format";
@@ -46,6 +47,7 @@ function forwardLine(session: BacktestSession): string {
 
 export function SessionDetail({ sessionId }: { sessionId: string }) {
   const router = useRouter();
+  const failure = useFailure();
   const session = useSession(sessionId);
   const trades = useTrades({ sessionId });
   const [tab, setTab] = React.useState<Tab>("trades");
@@ -87,14 +89,21 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
             <Button
               variant="outline"
               onClick={async () => {
-                const id = await duplicateSession(session.id);
-                if (id) router.push(`/sessions/${id}`);
+                const r = await failure.guard("duplicating the session", () => duplicateSession(session.id));
+                if (r.ok) router.push(`/sessions/${r.value}`);
               }}
             >
               <Copy data-icon="inline-start" />
               Duplicate
             </Button>
-            <Button variant="outline" onClick={() => setSessionStatus(session.id, session.status === "archived" ? "active" : "archived")}>
+            <Button
+              variant="outline"
+              onClick={() =>
+                void failure.guard(session.status === "archived" ? "restoring the session" : "archiving the session", () =>
+                  setSessionStatus(session.id, session.status === "archived" ? "active" : "archived"),
+                )
+              }
+            >
               {session.status === "archived" ? <ArchiveRestore data-icon="inline-start" /> : <Archive data-icon="inline-start" />}
               {session.status === "archived" ? "Restore" : "Archive"}
             </Button>

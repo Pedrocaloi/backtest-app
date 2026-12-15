@@ -16,7 +16,9 @@ import {
 import { classifyMarketSession, isValidMarketTime, marketTimeToIso } from "@/modules/trades/domain/market-time";
 import { lastLegTime as lastLegTimeOf } from "@/modules/trades/domain/trade-math";
 import type { ExitReason, Trade, TradePlan } from "@/modules/trades/domain/types";
+import { describeTradePath } from "@/modules/trades/domain/field-labels";
 import { validateTrade } from "@/modules/trades/domain/validation";
+import { humanizeZodMessage } from "@/shared/lib/zod-messages";
 
 export const CSV_COLUMNS = [
   "symbol",
@@ -173,15 +175,24 @@ export interface CsvImportContext {
 }
 
 export interface CsvRowError {
-  /** 1-based data row number (header excluded). */
+  /** Line of the file where the row starts, as a text editor shows it (the header is line 1; blank lines count). */
   row: number;
   messages: string[];
+}
+
+/** A rejected row with its original cells, so it can be fixed and re-imported. */
+export interface CsvRejectedRow extends CsvRowError {
+  record: Record<string, string>;
 }
 
 export interface CsvImportResult {
   totalRows: number;
   trades: Trade[];
   errors: CsvRowError[];
+  /** The same rows as `errors`, with their original cells. */
+  rejected: CsvRejectedRow[];
+  /** Header columns of the file, in file order. */
+  fields: string[];
   missingColumns: string[];
 }
 
@@ -241,20 +252,65 @@ function parseBool(v: string | undefined, fallback: boolean): boolean {
   return ["true", "yes", "1", "y"].includes(v.trim().toLowerCase());
 }
 
+const LINE_BREAK = /\r\n|\r|\n/g;
+// Rows with only whitespace and commas (e.g. ",,,") count as blank, like Papa's greedy skipEmptyLines.
+const LEADING_BLANK_LINES = /^(?:[ \t,]*(?:\r\n|\r|\n))+/;
+
+/** A data row with the 1-based line of the FILE where it starts (the header is line 1). */
+export interface CsvLineRecord {
+  line: number;
+  record: Record<string, string>;
+}
+
+function isBlankRecord(rec: Record<string, unknown>): boolean {
+  return Object.values(rec).every((v) => typeof v === "string" && v.trim() === "");
+}
+
+/**
+ * Reads a CSV into records tagged with their real file line. Blank rows are dropped (as `skipEmptyLines: "greedy"`
+ * does) but still counted as lines, and a quoted cell that spans several lines moves the next row down accordingly.
+ * Papa's own cursor (the index after each row) is used instead of counting rows, so the numbers match what a text
+ * editor shows. Exported for tests.
+ */
+export function readCsvRecords(text: string): { fields: string[]; records: CsvLineRecord[] } {
+  const body0 = text.replace(/^﻿/, "");
+  const leading = LEADING_BLANK_LINES.exec(body0)?.[0] ?? "";
+  const body = body0.slice(leading.length);
+  const countBreaks = (s: string) => s.match(LINE_BREAK)?.length ?? 0;
+
+  // The header row ends where the first data row starts; it can only be located by parsing one row. Papa's fast mode
+  // (used when the text has no quotes) reads one row too many with `preview`, so it is disabled for this probe.
+  let pos = Papa.parse(body, { header: false, preview: 1, fastMode: false }).meta.cursor;
+  let line = 1 + countBreaks(leading);
+  let counted = 0;
+  const records: CsvLineRecord[] = [];
+  const parsed = Papa.parse<Record<string, string>>(body, {
+    header: true,
+    skipEmptyLines: false,
+    transformHeader: (h) => h.trim(),
+    step: (row) => {
+      line += countBreaks(body.slice(counted, pos));
+      counted = pos;
+      pos = row.meta.cursor;
+      if (!isBlankRecord(row.data)) records.push({ line, record: row.data });
+    },
+  });
+  return { fields: parsed.meta.fields ?? [], records };
+}
+
 /** Parse + validate a trades CSV for import into `ctx.session`. Invalid rows are reported, valid rows returned. */
 export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportResult {
-  const parsed = Papa.parse<Record<string, string>>(text.replace(/^﻿/, ""), {
-    header: true,
-    skipEmptyLines: "greedy",
-    transformHeader: (h) => h.trim(),
-  });
-  const headers = parsed.meta.fields ?? [];
+  const { fields: headers, records } = readCsvRecords(text);
   const missingColumns = REQUIRED.filter((c) => !headers.includes(c));
-  const result: CsvImportResult = { totalRows: parsed.data.length, trades: [], errors: [], missingColumns };
+  const result: CsvImportResult = { totalRows: records.length, trades: [], errors: [], rejected: [], fields: headers, missingColumns };
+  const reject = (row: number, messages: string[], record: Record<string, string>) => {
+    result.errors.push({ row, messages });
+    result.rejected.push({ row, messages, record });
+  };
   if (missingColumns.length > 0) return result;
 
   let next = ctx.startTradeNumber;
-  parsed.data.forEach((rec, idx) => {
+  records.forEach(({ line, record: rec }) => {
     const errs: string[] = [];
     const symbol = (rec.symbol ?? "").trim().toUpperCase();
     const spec = symbol ? ctx.getInstrument(symbol) : undefined;
@@ -311,7 +367,7 @@ export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportRe
     const parsedExitReason: ExitReason | undefined = parseEnum(rec.exitReason, "exitReason", EXIT_REASON_OPTIONS, errs);
 
     if (errs.length > 0 || !spec || !direction || entryPrice === undefined || contracts === undefined || stopLoss === undefined) {
-      result.errors.push({ row: idx + 1, messages: errs.length ? errs : ["row is incomplete"] });
+      reject(line, errs.length ? errs : ["row is incomplete"], rec);
       return;
     }
 
@@ -392,11 +448,48 @@ export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportRe
     };
     const v = validateTrade(trade);
     if (!v.ok) {
-      result.errors.push({ row: idx + 1, messages: Object.entries(v.errors).map(([k, m]) => `${k || "trade"}: ${m}`) });
+      reject(
+        line,
+        Object.entries(v.errors).map(([k, m]) => `${k ? describeTradePath(k).label : "Trade"}: ${humanizeZodMessage(m)}`),
+        rec,
+      );
       return;
     }
     result.trades.push(trade);
     next += 1;
   });
   return result;
+}
+
+/** Maximum rejected rows listed in the import report before "and K more". */
+export const REJECTED_ROWS_SHOWN = 50;
+
+/**
+ * The rejected rows as a CSV the user can fix and import again: the original columns, in the original order,
+ * plus a `row` column (the line in the original file) and an `error` column with the reasons. Columns already
+ * named "row" or "error" are replaced. The import ignores both extra columns, so the file can be re-imported as is.
+ */
+export function rejectedRowsToCsv(fields: readonly string[], rejected: readonly CsvRejectedRow[]): string {
+  const columns = fields.filter((f) => f !== "error" && f !== "row");
+  const rows = rejected.map((r) => [...columns.map((c) => r.record[c] ?? ""), String(r.row), r.messages.join("; ")]);
+  return Papa.unparse({ fields: [...columns, "row", "error"], data: rows }, { newline: "\n" });
+}
+
+export interface CsvReportSummary {
+  /** "12 rows imported, 3 rejected". */
+  title: string;
+  /** The first REJECTED_ROWS_SHOWN rejected rows. */
+  shown: CsvRejectedRow[];
+  /** How many more rejected rows are not listed ("and K more"). */
+  more: number;
+}
+
+/** What the import report dialog shows after an import. */
+export function csvReportSummary(imported: number, rejected: readonly CsvRejectedRow[]): CsvReportSummary {
+  const rows = (n: number) => `${n} row${n === 1 ? "" : "s"}`;
+  return {
+    title: `${rows(imported)} imported, ${rejected.length} rejected`,
+    shown: rejected.slice(0, REJECTED_ROWS_SHOWN),
+    more: Math.max(0, rejected.length - REJECTED_ROWS_SHOWN),
+  };
 }

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge, Card } from "@/components/ui/controls";
 import { Dialog } from "@/components/ui/dialog";
 import { LinkButton } from "@/shared/ui/link-button";
+import { useFailure } from "@/shared/ui/failure-dialog";
 import { ConfirmDialog, DirectionLabel, NotFound, OutcomeBadge, PageHeader, PageSkeleton, Signed, StatTile } from "@/shared/ui/primitives";
 import { formatCurrency, formatDuration, formatNumber, formatPercent, formatPrice, formatR, formatTicks } from "@/shared/lib/format";
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
@@ -50,6 +51,7 @@ function Chips({ items, group }: { items: string[]; group?: string }) {
 
 export function TradeDetail({ tradeId }: { tradeId: string }) {
   const router = useRouter();
+  const failure = useFailure();
   const trade = useTrade(tradeId);
   const session = useSession(trade?.sessionId);
   const siblings = useTrades({ sessionId: trade?.sessionId });
@@ -122,8 +124,8 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
               variant="outline"
               size="sm"
               onClick={async () => {
-                const id = await duplicateTrade(trade.id);
-                if (id) router.push(`/trades/${id}/edit`);
+                const r = await failure.guard("duplicating the trade", () => duplicateTrade(trade.id));
+                if (r.ok) router.push(`/trades/${r.value}/edit`);
               }}
             >
               <Copy data-icon="inline-start" />
@@ -271,6 +273,7 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
         title={`Delete trade #${trade.tradeNumber}?`}
         description="The trade and its screenshots are removed permanently. Trade numbers of other trades do not change."
         confirmLabel="Delete trade"
+        failureAction="deleting the trade"
         onCancel={() => setConfirmDelete(false)}
         onConfirm={async () => {
           await deleteTrades([trade.id]);

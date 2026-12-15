@@ -6,12 +6,15 @@ import { Button } from "@/components/ui/button";
 import { Badge, Label, Select } from "@/components/ui/controls";
 import { Input } from "@/components/ui/controls";
 import { ConfirmDialog } from "@/shared/ui/primitives";
+import { useFailure } from "@/shared/ui/failure-dialog";
+import { InvalidBackupError, RecordNotFoundError } from "@/shared/lib/app-errors";
 import { downloadText } from "@/shared/lib/download";
 import { todayLocalDate } from "@/shared/lib/id";
 import { db } from "@/shared/db/db";
 import { useSessions } from "@/modules/sessions/infrastructure/sessions.repo";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
 import { csvTemplate, tradesToCsv, type CsvImportResult } from "../domain/csv";
+import { CsvReportDialog, type CsvReport } from "./csv-report-dialog";
 import { parseBackup, type BackupFile } from "../domain/backup";
 import {
   exportBackupJson,
@@ -48,6 +51,7 @@ export function DataPanel() {
 }
 
 function BackupBlock() {
+  const failure = useFailure();
   const [busy, setBusy] = React.useState(false);
   const [backup, setBackup] = React.useState<BackupFile | null>(null);
   const [fileName, setFileName] = React.useState("");
@@ -61,18 +65,24 @@ function BackupBlock() {
     setError(null);
     if (!file) return;
     setFileName(file.name);
-    const parsed = parseBackup(await file.text());
-    if (parsed.ok) setBackup(parsed.backup);
-    else setError(parsed.error);
+    const read = await failure.guard("reading the backup file", () => file.text());
+    if (!read.ok) return;
+    const parsed = parseBackup(read.value);
+    if (parsed.ok) {
+      setBackup(parsed.backup);
+      return;
+    }
+    // The inline message stays; the dialog explains the first problem in plain English.
+    setError(parsed.error);
+    failure.report(new InvalidBackupError(parsed.error, parsed.problem), "reading the backup file");
   }
 
+  /** Throws on failure: callers decide how it is reported (the replace confirmation stays open). */
   async function run(mode: "merge" | "replace") {
     if (!backup) return;
     setBusy(true);
     try {
       setSummary(await importBackup(backup, mode));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Import failed");
     } finally {
       setBusy(false);
     }
@@ -86,7 +96,9 @@ function BackupBlock() {
           onClick={async () => {
             setBusy(true);
             try {
-              downloadText(`backtest-journal-backup-${todayLocalDate()}.json`, await exportBackupJson(), "application/json");
+              await failure.guard("exporting the backup", async () =>
+                downloadText(`backtest-journal-backup-${todayLocalDate()}.json`, await exportBackupJson(), "application/json"),
+              );
             } finally {
               setBusy(false);
             }
@@ -107,7 +119,7 @@ function BackupBlock() {
             <span className="font-medium">{fileName}</span>: {backup.sessions.length} sessions, {backup.trades.length} trades, {backup.attachments.length} attachments, {backup.customInstruments.length} custom instruments.
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" disabled={busy} onClick={() => run("merge")}>
+            <Button variant="outline" disabled={busy} onClick={() => void failure.guard("merging the backup", () => run("merge"))}>
               <Upload data-icon="inline-start" />
               Merge (add missing records)
             </Button>
@@ -128,6 +140,7 @@ function BackupBlock() {
         title="Replace all data with this backup?"
         description="Every session, trade, attachment and custom instrument currently stored in this browser is erased first. This cannot be undone."
         confirmLabel="Replace everything"
+        failureAction="replacing your data with the backup"
         onCancel={() => setConfirmReplace(false)}
         onConfirm={async () => {
           await run("replace");
@@ -139,6 +152,7 @@ function BackupBlock() {
 }
 
 function CsvExportBlock() {
+  const failure = useFailure();
   const sessions = useSessions();
   const [scope, setScope] = React.useState("all");
   const trades = useTrades(scope === "all" ? {} : { sessionId: scope });
@@ -157,15 +171,17 @@ function CsvExportBlock() {
         <Button
           variant="outline"
           disabled={!trades || trades.length === 0}
-          onClick={() => {
-            const sorted = [...(trades ?? [])].sort((a, b) => a.entryTime.localeCompare(b.entryTime) || a.tradeNumber - b.tradeNumber);
-            downloadText(`trades-${todayLocalDate()}.csv`, tradesToCsv(sorted), "text/csv");
-          }}
+          onClick={() =>
+            void failure.guard("exporting the trades", () => {
+              const sorted = [...(trades ?? [])].sort((a, b) => a.entryTime.localeCompare(b.entryTime) || a.tradeNumber - b.tradeNumber);
+              downloadText(`trades-${todayLocalDate()}.csv`, tradesToCsv(sorted), "text/csv");
+            })
+          }
         >
           <Download data-icon="inline-start" />
           Export {trades?.length ?? 0} trades
         </Button>
-        <Button variant="ghost" onClick={() => downloadText("trades-template.csv", csvTemplate(), "text/csv")}>
+        <Button variant="ghost" onClick={() => void failure.guard("downloading the template", () => downloadText("trades-template.csv", csvTemplate(), "text/csv"))}>
           Download import template
         </Button>
       </div>
@@ -174,19 +190,23 @@ function CsvExportBlock() {
 }
 
 function CsvImportBlock() {
+  const failure = useFailure();
   const sessions = useSessions();
   const [sessionId, setSessionId] = React.useState("");
   const [text, setText] = React.useState<string | null>(null);
   const [preview, setPreview] = React.useState<CsvImportResult | null>(null);
   const [done, setDone] = React.useState<number | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [report, setReport] = React.useState<CsvReport | null>(null);
 
   const session = (sessions ?? []).find((s) => s.id === sessionId);
 
   async function analyze(t: string, id: string) {
-    const s = await db.sessions.get(id);
-    if (!s) return;
-    setPreview(await importTradesCsv(s, t, false));
+    await failure.guard("reading the CSV file", async () => {
+      const s = await db.sessions.get(id);
+      if (!s) throw new RecordNotFoundError("session");
+      setPreview(await importTradesCsv(s, t, false));
+    });
   }
 
   return (
@@ -225,9 +245,10 @@ function CsvImportBlock() {
               setDone(null);
               setPreview(null);
               if (!f) return;
-              const t = await f.text();
-              setText(t);
-              if (sessionId) await analyze(t, sessionId);
+              const read = await failure.guard("reading the CSV file", () => f.text());
+              if (!read.ok) return;
+              setText(read.value);
+              if (sessionId) await analyze(read.value, sessionId);
             }}
           />
         </div>
@@ -244,7 +265,7 @@ function CsvImportBlock() {
             <ul className="max-h-40 overflow-auto rounded-md border border-border p-2 text-xs">
               {preview.errors.map((er) => (
                 <li key={er.row}>
-                  Row {er.row}: {er.messages.join("; ")}
+                  Line {er.row}:{er.messages.join("; ")}
                 </li>
               ))}
             </ul>
@@ -256,8 +277,10 @@ function CsvImportBlock() {
                 if (!session || text === null) return;
                 setBusy(true);
                 try {
-                  const r = await importTradesCsv(session, text, true);
-                  setDone(r.trades.length);
+                  const r = await failure.guard("importing the CSV", () => importTradesCsv(session, text, true));
+                  if (!r.ok) return;
+                  setDone(r.value.trades.length);
+                  setReport({ imported: r.value.trades.length, rejected: r.value.rejected, fields: r.value.fields });
                   setPreview(null);
                   setText(null);
                 } finally {
@@ -272,11 +295,13 @@ function CsvImportBlock() {
         </div>
       )}
       {done !== null && <p role="status" className="text-sm">Imported {done} trades.</p>}
+      <CsvReportDialog report={report} onClose={() => setReport(null)} />
     </Block>
   );
 }
 
 function DemoBlock() {
+  const failure = useFailure();
   const sessions = useSessions();
   const hasDemo = (sessions ?? []).some((s) => s.isDemo);
   const [busy, setBusy] = React.useState(false);
@@ -292,9 +317,12 @@ function DemoBlock() {
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            const r = await loadDemoData();
-            setMsg(`Loaded ${r.sessions} sessions and ${r.trades} trades.`);
-            setBusy(false);
+            try {
+              const r = await failure.guard("loading the demo data", loadDemoData);
+              if (r.ok) setMsg(`Loaded ${r.value.sessions} sessions and ${r.value.trades} trades.`);
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           Load demo data
@@ -304,9 +332,12 @@ function DemoBlock() {
           disabled={busy || !hasDemo}
           onClick={async () => {
             setBusy(true);
-            const n = await removeDemoData();
-            setMsg(`Removed ${n} demo sessions.`);
-            setBusy(false);
+            try {
+              const r = await failure.guard("removing the demo data", removeDemoData);
+              if (r.ok) setMsg(`Removed ${r.value} demo sessions.`);
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           Remove demo data
@@ -333,6 +364,7 @@ function DangerBlock() {
         title="Delete all data?"
         description="This permanently removes everything stored by this app in this browser. Export a backup first if you might need it. It cannot be undone."
         confirmLabel="Delete everything"
+        failureAction="deleting all data"
         confirmDisabled={typed !== "DELETE"}
         onCancel={() => {
           setOpen(false);

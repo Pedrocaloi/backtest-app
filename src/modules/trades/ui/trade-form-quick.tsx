@@ -27,6 +27,8 @@ export interface QuickLogCardProps {
   onFiles: (files: File[]) => void;
   onRemovePending: (id: string) => void;
   msg: (field: string) => string | undefined;
+  /** Hints shown under an inline error. */
+  hints: (field: string) => string[] | undefined;
   warn: (field: string) => string | undefined;
 }
 
@@ -72,10 +74,10 @@ export function QuickLogCard(p: QuickLogCardProps) {
             ]}
           />
         </F>
-        <F label="Entry time (exchange-local)" htmlFor="q-entry-time" error={p.msg("entryTime")}>
-          <DateTimeInput id="q-entry-time" value={d.entryTime} onChange={p.onEntryTime} invalid={!!p.msg("entryTime")} />
+        <F label="Entry time (exchange-local)" htmlFor="q-entry-time" error={p.msg("entryTime")} errorHints={p.hints("entryTime")}>
+          <DateTimeInput id="q-entry-time" kind="entry" value={d.entryTime} onChange={p.onEntryTime} invalid={!!p.msg("entryTime")} />
         </F>
-        <F label="Entry price" htmlFor="q-entry" error={p.msg("entryPrice")} hint={p.warn("entryPrice")}>
+        <F label="Entry price" htmlFor="q-entry" error={p.msg("entryPrice")} errorHints={p.hints("entryPrice")} hint={p.warn("entryPrice")}>
           <NumberInput id="q-entry" value={fin(d.entryPrice)} onValue={(v) => p.patch({ entryPrice: v ?? NaN })} aria-invalid={!!p.msg("entryPrice")} />
         </F>
         {(forward || d.plannedEntryPrice !== undefined) && (
@@ -83,10 +85,10 @@ export function QuickLogCard(p: QuickLogCardProps) {
             <NumberInput id="q-planned" value={d.plannedEntryPrice} onValue={(v) => p.patch({ plannedEntryPrice: v })} aria-invalid={!!p.msg("plannedEntryPrice")} />
           </F>
         )}
-        <F label="Stop loss" htmlFor="q-stop" error={p.msg("stopLoss")} hint={p.warn("stopLoss")}>
+        <F label="Stop loss" htmlFor="q-stop" error={p.msg("stopLoss")} errorHints={p.hints("stopLoss")} hint={p.warn("stopLoss")}>
           <NumberInput id="q-stop" value={fin(d.stopLoss)} onValue={(v) => p.patch({ stopLoss: v ?? NaN })} aria-invalid={!!p.msg("stopLoss")} />
         </F>
-        <F label="Take profit (optional)" htmlFor="q-target" error={p.msg("takeProfit")} hint={p.warn("takeProfit")}>
+        <F label="Take profit (optional)" htmlFor="q-target" error={p.msg("takeProfit")} errorHints={p.hints("takeProfit")} hint={p.warn("takeProfit")}>
           <NumberInput id="q-target" value={d.takeProfit} onValue={(v) => p.patch({ takeProfit: v })} aria-invalid={!!p.msg("takeProfit")} />
         </F>
         <F label="Contracts" htmlFor="q-contracts" error={p.msg("contracts")} hint="The live preview suggests a size from your risk model.">

@@ -7,6 +7,10 @@ import { Badge, Checkbox, FieldError, Input, Label, Select } from "@/components/
 import { NumberInput } from "@/components/ui/number-input";
 import { saveSettings, useSettings } from "@/modules/sessions/infrastructure/sessions.repo";
 import { ConfirmDialog } from "@/shared/ui/primitives";
+import { useFailure } from "@/shared/ui/failure-dialog";
+import { ValidationDialog, ValidationStatusButton } from "@/shared/ui/validation-dialog";
+import { checkNumberText } from "@/shared/lib/number-text";
+import type { FormIssue } from "@/shared/lib/form-issues";
 import { formatNumber, formatPrice } from "@/shared/lib/format";
 import {
   INSTRUMENT_CATEGORY_LABELS,
@@ -21,6 +25,9 @@ import {
 import { deleteCustomInstrument, saveCustomInstrument, useCustomInstruments, useInstruments } from "./use-instruments";
 
 export function InstrumentsPanel() {
+  const failure = useFailure();
+  /** Problems with a commission edit; the dialog lists them and Fix focuses the input. */
+  const [commissionIssues, setCommissionIssues] = React.useState<FormIssue[]>([]);
   const all = useInstruments();
   const custom = useCustomInstruments();
   const settings = useSettings();
@@ -38,7 +45,24 @@ export function InstrumentsPanel() {
     const base = PRESET_BY_SYMBOL.get(i.symbol)?.defaultCommissionRT ?? custom?.find((c) => c.symbol === i.symbol)?.defaultCommissionRT;
     if (v === undefined || v < 0 || v === base) delete overrides[i.symbol];
     else overrides[i.symbol] = v;
-    await saveSettings({ commissionOverrides: overrides });
+    await failure.guard("saving the commission", () => saveSettings({ commissionOverrides: overrides }));
+  }
+
+  /** Called when the commission field loses focus: text that is not a valid commission opens the summary dialog. */
+  function checkCommission(i: InstrumentSpec, text: string) {
+    const message = checkNumberText(text, { allowEmpty: true, min: 0 });
+    if (!message) return;
+    setCommissionIssues([
+      {
+        key: `commission.${i.symbol}`,
+        sectionId: "instruments",
+        sectionTitle: "Instruments",
+        label: `${i.symbol} · Commission round turn ($)`,
+        message,
+        hints: [i.isCustom ? "Leave it at 0 if you do not want commissions counted." : "Clear the field or press the reset button to go back to the default commission."],
+        anchors: [`commission-${i.symbol}`],
+      },
+    ]);
   }
 
   return (
@@ -81,7 +105,7 @@ export function InstrumentsPanel() {
                         defaultValue={i.family ?? ""}
                         onBlur={(e) => {
                           const family = e.target.value.trim().toLowerCase() || undefined;
-                          if (family !== i.family) void saveCustomInstrument({ ...i, family });
+                          if (family !== i.family) void failure.guard("saving the instrument family", () => saveCustomInstrument({ ...i, family }));
                         }}
                       />
                     ) : (
@@ -94,13 +118,19 @@ export function InstrumentsPanel() {
                   <td className="px-2 py-1">
                     <div className="ml-auto flex w-32 items-center gap-1">
                       <NumberInput
+                        id={`commission-${i.symbol}`}
                         aria-label={`Commission round turn for ${i.symbol}`}
                         className="h-7 text-right"
                         value={i.defaultCommissionRT}
-                        onValue={(v) => (i.isCustom ? saveCustomInstrument({ ...i, defaultCommissionRT: v ?? 0 }) : setOverride(i, v))}
+                        onValue={(v) =>
+                          i.isCustom
+                            ? void failure.guard("saving the commission", () => saveCustomInstrument({ ...i, defaultCommissionRT: v ?? 0 }))
+                            : void setOverride(i, v)
+                        }
+                        onBlur={(e) => checkCommission(i, e.target.value)}
                       />
                       {!i.isCustom && (
-                        <Button variant="ghost" size="icon-xs" aria-label={`Reset commission for ${i.symbol}`} disabled={!overridden} onClick={() => setOverride(i, undefined)}>
+                        <Button variant="ghost" size="icon-xs" aria-label={`Reset commission for ${i.symbol}`} disabled={!overridden} onClick={() => void setOverride(i, undefined)}>
                           <RotateCcw />
                         </Button>
                       )}
@@ -120,10 +150,17 @@ export function InstrumentsPanel() {
         </table>
       </div>
       <CustomInstrumentForm existing={new Set((all ?? []).map((i) => i.symbol))} />
+      <ValidationDialog
+        open={commissionIssues.length > 0}
+        title="This commission can't be saved"
+        issues={commissionIssues}
+        onClose={() => setCommissionIssues([])}
+      />
       <ConfirmDialog
         open={!!removing}
         title={`Delete ${removing?.symbol ?? ""}?`}
         description="Trades already logged with this symbol keep their frozen tick size and value. You will not be able to pick the symbol for new trades."
+        failureAction="deleting the instrument"
         onCancel={() => setRemoving(null)}
         onConfirm={async () => {
           if (removing) await deleteCustomInstrument(removing.symbol);
@@ -135,6 +172,8 @@ export function InstrumentsPanel() {
 }
 
 function CustomInstrumentForm({ existing }: { existing: Set<string> }) {
+  const failure = useFailure();
+  const [summaryOpen, setSummaryOpen] = React.useState(false);
   const [symbol, setSymbol] = React.useState("");
   const [name, setName] = React.useState("");
   const [exchange, setExchange] = React.useState("CME");
@@ -153,11 +192,31 @@ function CustomInstrumentForm({ existing }: { existing: Set<string> }) {
     tickValue: !tickValue || tickValue <= 0 ? "Enter a tick value above 0" : undefined,
   };
   const invalid = Object.values(errors).some(Boolean);
+  const issues: FormIssue[] = submitted
+    ? ([
+        { key: "symbol", label: "Symbol", message: errors.symbol, anchor: "ci-symbol" },
+        { key: "tickSize", label: "Tick size", message: errors.tickSize, anchor: "ci-ts" },
+        { key: "tickValue", label: "Tick value ($)", message: errors.tickValue, anchor: "ci-tv" },
+      ] as const)
+        .filter((r) => !!r.message)
+        .map((r) => ({
+          key: r.key,
+          sectionId: "custom",
+          sectionTitle: "Add a custom instrument",
+          label: r.label,
+          message: r.message as string,
+          hints: [],
+          anchors: [r.anchor],
+        }))
+    : [];
 
   async function add() {
     setSubmitted(true);
-    if (invalid || !tickSize || !tickValue) return;
-    await saveCustomInstrument({
+    if (invalid || !tickSize || !tickValue) {
+      setSummaryOpen(true);
+      return;
+    }
+    const saved = await failure.guard("saving the instrument", () => saveCustomInstrument({
       symbol: sym,
       name: name.trim() || sym,
       exchange: exchange.trim() || "CME",
@@ -168,7 +227,8 @@ function CustomInstrumentForm({ existing }: { existing: Set<string> }) {
       defaultCommissionRT: commission ?? 0,
       isCustom: true,
       ...(family.trim() ? { family: family.trim().toLowerCase() } : {}),
-    });
+    }));
+    if (!saved.ok) return;
     setSymbol("");
     setName("");
     setFamily("");
@@ -224,10 +284,14 @@ function CustomInstrumentForm({ existing }: { existing: Set<string> }) {
           <Checkbox checked={micro} onChange={(e) => setMicro(e.target.checked)} /> Micro contract
         </label>
       </div>
-      <Button className="mt-3" onClick={add}>
-        <Plus data-icon="inline-start" />
-        Add instrument
-      </Button>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button onClick={add}>
+          <Plus data-icon="inline-start" />
+          Add instrument
+        </Button>
+        {issues.length > 0 && <ValidationStatusButton count={issues.length} onClick={() => setSummaryOpen(true)} />}
+      </div>
+      <ValidationDialog open={summaryOpen && issues.length > 0} title="This instrument can't be added yet" issues={issues} onClose={() => setSummaryOpen(false)} />
     </fieldset>
   );
 }

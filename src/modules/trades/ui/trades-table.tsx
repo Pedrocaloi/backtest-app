@@ -224,6 +224,7 @@ export function TradesTable({ session, trades }: { session: BacktestSession; tra
         title={`Delete ${selected.size} trade${selected.size === 1 ? "" : "s"}?`}
         description="The selected trades and their screenshots are removed permanently."
         confirmLabel="Delete trades"
+        failureAction="deleting the selected trades"
         onCancel={() => setConfirm(false)}
         onConfirm={async () => {
           await deleteTrades([...selected]);

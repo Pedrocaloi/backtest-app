@@ -56,7 +56,7 @@ Log trades at the click, not from memory. Each session has a **Default trade log
 - **Close flow.** *Close trade* opens the trade form on the exits (`?close=1`) with the other sections collapsed: Stopped out / Target hit buttons, a result screenshot, and the "After I exited, price..." field highlighted. In a forward test the exit time defaults to now.
 - **Screenshots** are tagged Entry, Result or untagged (older ones are untagged). The trade page shows entry and result side by side when both exist, and the gallery card uses the result screenshot.
 - **Discipline** (Analytics, and the session Trades tab; only when the filter has live-logged trades): live-logged share, logged on time (within 5 minutes of the entry), stop widened, stop tightened, size increased, early exits (closed with an explicit main reason *Manual*; a reason left *Not set* is never an early exit), early-exit R impact, kept the plan, R lost beyond plan and expectancy kept vs did not keep the plan. The early-exit impact compares actual R with what the plan would have given: target R when price then reached the target, -1R when it reached the stop; answers of neither, not checked or blank are excluded and counted. A Discipline breakdown dimension and an optional Discipline column in the trades table use one category per trade (not live-logged, stop widened, early exit, size increased, logged late, kept plan). *Kept the plan* is measured against the frozen plan; it is not the self-assessed review checkbox, now labelled *Followed my rules (self-assessed)* (analytics filter: *Rules (self-assessed): any / followed / broken*). On a trade with a plan the main exit reason starts as *Not set*, a leg priced exactly at the stop or target suggests that reason, and when every leg shares one reason it becomes the main reason on save. *R on planned risk* (net P&L over the planned entry-to-stop distance, plan size and the frozen point value) is shown on the trade's Plan card when it differs from R by 0.05 or more; *R lost beyond plan* sums the difference over stop-widened or size-increased trades.
-- Backups carry plan, plan changes, `loggedLive`, the session default and screenshot stage. The trade CSV gets optional `loggedLive`, `plannedStop`, `plannedTarget`, `plannedContracts` and `loggedAt` columns only when some trade has a plan; older files import unchanged. The product contract is in [docs/SPEC-v4.md](docs/SPEC-v4.md).
+- Backups carry plan, plan changes, `loggedLive`, the session default and screenshot stage. The trade CSV gets optional `loggedLive`, `plannedStop`, `plannedTarget`, `plannedContracts` and `loggedAt` columns only when some trade has a plan; older files import unchanged. The product contract is in [docs/SPEC-v4.md](docs/SPEC-v4.md). Error handling is specified in [docs/SPEC-v5.md](docs/SPEC-v5.md).
 
 ## Cross-trading
 
@@ -65,6 +65,20 @@ Analyze on one contract and execute on another, for example read the chart on GC
 - A trade stores `chartSymbol` plus a frozen `chartInstrumentSnapshot` (tick size, tick value, commission). Prices are always the chart contract's prices.
 - **P&L basis** (filter bar, `basis=analyzed` in the URL): *Executed* uses the executed contract's tick value; *Analyzed contract* re-prices every cross-traded trade with the chart contract's tick value, same quantity. A banner shows when it is active. The switch lives once in the analysis pipeline, so KPIs, breakdowns and charts all follow it.
 - Filter "Analyzed on", breakdown dimensions `chartSymbol` and `crossPair`, a Contract column and a CSV `chartSymbol` column. Older backups and CSVs load unchanged.
+
+## Error handling
+
+Every failure is explained in a dialog instead of a console message or a blank screen. The contract is in [docs/SPEC-v5.md](docs/SPEC-v5.md).
+
+- **Validation summary.** Saving an invalid form opens a dialog ("This trade can't be saved yet", "This trade can't be closed yet" in the close flow, "This session can't be saved yet") that lists each problem grouped by section, with the human field name ("Exit leg 1 · Time"), a plain-English message, a hint, and a **Fix** button that expands the section, scrolls to the field and focuses it. The footer "N fields need attention" reopens it; inline errors stay.
+- **Failure dialog.** Any async action that fails shows a friendly title, one sentence, what to try next and a collapsible "Technical details" with **Copy details**. `classifyError` (in `src/shared/lib`) covers full storage, closed or blocked database, records that no longer exist, invalid backups, screenshots that are not images or exceed 15 MB, and a generic fallback. `src/app/error.tsx` and `global-error.tsx` catch render errors ("Try again", "Go to dashboard"); one `unhandledrejection` listener in the app shell reports anything left over.
+- **Hints.** Time-zone mismatch (entry time later than the current New York time), exit contracts that do not match the entry, prices off the tick grid ("Use 4130.3 or 4130.4."), stop or target on the wrong side, MAE/MFE outside the trade range. They appear in the dialog and under the inline error.
+- **Time-zone guard.** Every exchange-local time input shows "New York now: 17:30" (plus your own time when your zone differs), refreshed every minute. An entry more than 5 minutes ahead of New York time gets a non-blocking warning, and the Open trades panel marks it with an "Entry time is in the future" badge.
+- **CSV import report.** After an import: "N rows imported, M rejected", up to 50 rejected rows with reasons ("and K more"), and **Download rejected rows** (the same CSV plus an `error` column).
+
+Forms covered: new/edit/close trade, quick log, new/edit session, Settings instrument commissions, custom-instrument form, Settings defaults, CSV import, backup import, delete-everything confirmation.
+
+Async actions covered: saving, closing, duplicating and deleting trades (single and bulk), adding, removing and staging screenshots, saving, duplicating, archiving, restoring and deleting sessions, editing instruments and settings, backup export and import (merge and replace), CSV export, template download and import, demo data load and removal, and wiping all data. Confirmations use a styled dialog; the app never calls `window.alert`, `confirm` or `prompt`.
 
 ## Metrics glossary
 
@@ -110,7 +124,7 @@ src/
   components/ui/       shadcn base-ui button, own native controls, dialog, tabs
   modules/<feature>/   domain (pure TypeScript, tested) / infrastructure (Dexie) / ui
   shared/              db, formatting, stats, PRNG, primitives
-docs/SPEC.md           the product contract (plus SPEC-v2.md, SPEC-v3.md and SPEC-v4.md deltas)
+docs/SPEC.md           the product contract (plus SPEC-v2.md to SPEC-v5.md deltas)
 ```
 
 Domain code has no React, Dexie or `window` access and never calls `Date.now()`, which keeps calculations deterministic and unit-testable.

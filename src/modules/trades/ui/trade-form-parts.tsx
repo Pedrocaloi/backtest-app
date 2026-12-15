@@ -1,12 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { ChevronRight, ImagePlus, X } from "lucide-react";
+import { ChevronRight, ImagePlus, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FieldError, Input, Label, Select, ToggleChip } from "@/components/ui/controls";
 import { cn } from "@/lib/utils";
+import { focusFieldAfterDialog } from "@/shared/lib/focus-field";
+import { useNowDate } from "@/shared/lib/use-market-now";
 import { MISTAKE_OPTIONS, optionLabel, type Option } from "../domain/constants";
 import { STAGE_CHOICES, stageChoiceOf, stageFromChoice, type StageChoice } from "../domain/screenshots";
+import { marketTimeNow } from "../domain/market-time";
+import { detectBrowserTimeZone, exchangeClock, futureEntryWarning, suggestShiftedEntry } from "../domain/time-zone";
 import type { AttachmentStage } from "../domain/types";
 
 /** Collapsible section on native <details>. */
@@ -46,6 +50,7 @@ export function F({
   label,
   htmlFor,
   error,
+  errorHints,
   children,
   wide,
   hint,
@@ -54,6 +59,8 @@ export function F({
   label: string;
   htmlFor: string;
   error?: string;
+  /** Contextual hints shown under the inline error (the same ones the validation dialog lists). */
+  errorHints?: string[];
   children: React.ReactNode;
   wide?: boolean;
   hint?: string;
@@ -66,6 +73,12 @@ export function F({
       {children}
       {hint && !error && <p className="mt-1 text-[11px] text-muted-foreground">{hint}</p>}
       <FieldError message={error} />
+      {error &&
+        errorHints?.map((h) => (
+          <p key={h} className="mt-1 text-[11px] text-muted-foreground">
+            {h}
+          </p>
+        ))}
     </div>
   );
 }
@@ -149,18 +162,54 @@ export function MistakesPicker({ value, onChange, known }: { value: string[]; on
   );
 }
 
+/**
+ * Input for an exchange-local (New York) time. Under it: "New York now: 17:30 (your time 19:30)" so the user can
+ * compare the clocks, refreshed every minute. For the entry time (`kind="entry"`) it also shows a non-blocking
+ * warning when the value is more than 5 minutes ahead of New York now.
+ */
 export function DateTimeInput({
   id,
   value,
   onChange,
   invalid,
+  kind = "other",
 }: {
   id: string;
   value: string | undefined;
   onChange: (v: string | undefined) => void;
   invalid?: boolean;
+  kind?: "entry" | "other";
 }) {
-  return <Input id={id} type="datetime-local" value={value ?? ""} aria-invalid={invalid || undefined} onChange={(e) => onChange(e.target.value || undefined)} />;
+  const now = useNowDate();
+  const browserTimeZone = detectBrowserTimeZone();
+  const clock = exchangeClock(now, browserTimeZone);
+  const warning = kind === "entry" ? futureEntryWarning(value, marketTimeNow(now)) : null;
+  // "Use 17:30 (New York)": the typed time moved back by the browser offset, only when that lands in the past.
+  const shift = warning && value ? suggestShiftedEntry(value, now, browserTimeZone) : null;
+  return (
+    <>
+      <Input id={id} type="datetime-local" value={value ?? ""} aria-invalid={invalid || undefined} aria-describedby={`${id}-clock`} onChange={(e) => onChange(e.target.value || undefined)} />
+      <p id={`${id}-clock`} className="mt-1 text-[11px] text-muted-foreground">
+        {clock.text}
+      </p>
+      {warning && (
+        <p role="status" className="mt-1 flex items-start gap-1 text-[11px] font-medium text-warn">
+          <TriangleAlert className="mt-px size-3 shrink-0" aria-hidden="true" />
+          {warning}
+        </p>
+      )}
+      {shift && (
+        <Button type="button" variant="outline" size="xs" className="mt-1" onClick={() => {
+            onChange(shift.entryTime);
+            // This button unmounts once the warning clears: hand focus to the input so it does not fall back to <body>.
+            focusFieldAfterDialog([id]);
+          }}
+        >
+          {shift.label}
+        </Button>
+      )}
+    </>
+  );
 }
 
 /* -------------------------------------------------------------------------- */

@@ -9,10 +9,15 @@ import { NumberInput } from "@/components/ui/number-input";
 import { Segmented } from "@/components/ui/tabs";
 import { NotFound, PageHeader, PageSkeleton } from "@/shared/ui/primitives";
 import { newId, nowIso } from "@/shared/lib/id";
+import { humanizeZodMessage } from "@/shared/lib/zod-messages";
+import { useFailure } from "@/shared/ui/failure-dialog";
+import { ValidationDialog, ValidationStatusButton } from "@/shared/ui/validation-dialog";
 import { relatedContracts } from "@/modules/instruments/domain/instruments";
 import { useInstruments } from "@/modules/instruments/ui/use-instruments";
 import { PLATFORM_SUGGESTIONS, TIMEFRAME_SUGGESTIONS } from "@/modules/trades/domain/constants";
 import { createDefaultSession, sessionForSave, validateSession } from "../domain/schema";
+import { buildSessionIssues } from "../domain/session-issues";
+import { sessionAnchors } from "./session-field-anchors";
 import {
   ACCOUNT_TYPE_LABELS,
   CHART_TYPE_OPTIONS,
@@ -38,9 +43,9 @@ import { saveSession, useSession, useSessions } from "../infrastructure/sessions
 
 const DEFAULT_SLIPPAGE = createDefaultSession("", "").slippageTicksPerSide;
 
-function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+function Section({ id, title, description, children }: { id: string; title: string; description?: string; children: React.ReactNode }) {
   return (
-    <Card className="p-4">
+    <Card id={`sec-${id}`} tabIndex={-1} className="scroll-mt-16 p-4 outline-none">
       <h2 className="text-sm font-semibold">{title}</h2>
       {description && <p className="mb-3 text-xs text-muted-foreground">{description}</p>}
       <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 ${description ? "" : "mt-3"}`}>{children}</div>
@@ -73,7 +78,10 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
   const instruments = useInstruments();
   const [s, setS] = React.useState<BacktestSession>(() => initial ?? createDefaultSession(newId(), nowIso()));
   const [submitted, setSubmitted] = React.useState(false);
+  const [summaryOpen, setSummaryOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const savingRef = React.useRef(false);
+  const failure = useFailure();
   const isEdit = !!initial;
   const allSessions = useSessions();
   const kind = sessionKind(s);
@@ -98,7 +106,14 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
   /** What is saved: fields hidden by the current type are kept, so switching the type never deletes input. */
   const toSave = React.useMemo<BacktestSession>(() => sessionForSave(s), [s]);
   const validation = React.useMemo(() => validateSession(toSave), [toSave]);
-  const err = (k: string) => (submitted ? validation.errors[k] : undefined);
+  const err = (k: string) => {
+    const m = submitted ? validation.errors[k] : undefined;
+    return m ? humanizeZodMessage(m) : undefined;
+  };
+  const issues = React.useMemo(
+    () => (submitted && !validation.ok ? buildSessionIssues(validation.errors, { anchorsFor: sessionAnchors }) : []),
+    [submitted, validation],
+  );
 
   const symbolOptions = React.useMemo(() => (instruments ?? []).map((i) => i.symbol), [instruments]);
 
@@ -149,16 +164,22 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
   const shownSymbols = symbolOptions.filter((x) => !filter || x.toLowerCase().includes(filter.toLowerCase()) || s.instruments.includes(x));
 
   async function submit() {
+    // Synchronous in-flight guard: Enter can submit again before `saving` re-renders the button disabled.
+    if (savingRef.current) return;
     setSubmitted(true);
     if (!validation.ok) {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
+      setSummaryOpen(true);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
-      await saveSession(toSave);
+      await saveSession(toSave, { isNew: !isEdit });
       router.push(`/sessions/${s.id}`);
+    } catch (error) {
+      failure.report(error, "saving the session");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -168,6 +189,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
   const unit = riskValueUnit(s.riskModel);
 
   return (
+    <>
     <form
       onSubmit={(e) => {
         e.preventDefault();
@@ -178,7 +200,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
     >
       <PageHeader title={isEdit ? `Edit ${initial.name}` : "New session"} description="Define the strategy under test, how it is risked and what it costs." />
 
-      <Section title="General">
+      <Section id="general" title="General">
         <div className="sm:col-span-2 lg:col-span-3">
           <Label htmlFor="s-kind">Session type</Label>
           <Segmented<SessionKind>
@@ -236,7 +258,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         </Field>
       </Section>
 
-      <Section title="Market & data">
+      <Section id="market" title="Market & data">
         <div className="sm:col-span-2 lg:col-span-3">
           <Label htmlFor="s-inst-filter">Instruments</Label>
           <Input id="s-inst-filter" placeholder="Search instruments..." className="mb-2 max-w-xs" value={filter} onChange={(e) => setFilter(e.target.value)} />
@@ -287,7 +309,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
       </Section>
 
       {kind === "forward" && (
-        <Section title="Forward test account" description="Where the strategy is traded in real time.">
+        <Section id="forward" title="Forward test account" description="Where the strategy is traded in real time.">
           <Field label="Account type" htmlFor="f-type" error={err("forward.accountType")}>
             <Select id="f-type" value={forward.accountType} onChange={(e) => patchForward({ accountType: e.target.value as ForwardAccountType })}>
               {Object.entries(ACCOUNT_TYPE_LABELS).map(([v, l]) => (
@@ -316,7 +338,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         </Section>
       )}
 
-      <Section title="Cross-trading" description="Analyze one contract and execute another of the same family, for example read the GC chart and trade MGC.">
+      <Section id="cross" title="Cross-trading" description="Analyze one contract and execute another of the same family, for example read the GC chart and trade MGC.">
         <label className="flex items-center gap-2 text-sm sm:col-span-2 lg:col-span-3">
           <Checkbox checked={!!cross?.enabled} onChange={(e) => toggleCross(e.target.checked)} />
           I analyze one contract and execute another
@@ -352,7 +374,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         )}
       </Section>
 
-      <Section title="Risk & costs" description="Costs are applied per trade unless the trade overrides them. R multiples include costs.">
+      <Section id="risk" title="Risk & costs" description="Costs are applied per trade unless the trade overrides them. R multiples include costs.">
         <Field label="Starting balance ($)" htmlFor="s-balance" error={err("startingBalance")}>
           <NumberInput id="s-balance" value={s.startingBalance} onValue={(v) => patch({ startingBalance: v ?? 0 })} aria-invalid={!!err("startingBalance")} />
         </Field>
@@ -378,7 +400,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         </Field>
       </Section>
 
-      <Section title="Rules & checklist">
+      <Section id="rules" title="Rules & checklist">
         <Field label="Entry rules" htmlFor="s-entry" wide>
           <Textarea id="s-entry" value={s.entryRules ?? ""} onChange={(e) => patch({ entryRules: e.target.value || undefined })} />
         </Field>
@@ -390,7 +412,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         </Field>
       </Section>
 
-      <Card className="p-4">
+      <Card id="sec-prop" tabIndex={-1} className="scroll-mt-16 p-4 outline-none">
         <label className="flex items-center gap-2 text-sm font-semibold">
           <Checkbox
             checked={!!rules}
@@ -416,14 +438,14 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
                 ))}
               </Select>
             </Field>
-            <Field label="Account size ($)" htmlFor="p-size">
-              <NumberInput id="p-size" value={rules.accountSize} onValue={(v) => setRules({ accountSize: v ?? 0 })} />
+            <Field label="Account size ($)" htmlFor="p-size" error={err("propRules.accountSize")}>
+              <NumberInput id="p-size" value={rules.accountSize} onValue={(v) => setRules({ accountSize: v ?? 0 })} aria-invalid={!!err("propRules.accountSize")} />
             </Field>
-            <Field label="Profit target ($)" htmlFor="p-target">
-              <NumberInput id="p-target" value={rules.profitTarget} onValue={(v) => setRules({ profitTarget: v ?? 0 })} />
+            <Field label="Profit target ($)" htmlFor="p-target" error={err("propRules.profitTarget")}>
+              <NumberInput id="p-target" value={rules.profitTarget} onValue={(v) => setRules({ profitTarget: v ?? 0 })} aria-invalid={!!err("propRules.profitTarget")} />
             </Field>
-            <Field label="Max trailing drawdown ($)" htmlFor="p-dd">
-              <NumberInput id="p-dd" value={rules.maxTrailingDrawdown} onValue={(v) => setRules({ maxTrailingDrawdown: v ?? 0 })} />
+            <Field label="Max trailing drawdown ($)" htmlFor="p-dd" error={err("propRules.maxTrailingDrawdown")}>
+              <NumberInput id="p-dd" value={rules.maxTrailingDrawdown} onValue={(v) => setRules({ maxTrailingDrawdown: v ?? 0 })} aria-invalid={!!err("propRules.maxTrailingDrawdown")} />
             </Field>
             <Field label="Trailing mode" htmlFor="p-mode">
               <Select id="p-mode" value={rules.trailingMode} onChange={(e) => setRules({ trailingMode: e.target.value as PropRules["trailingMode"] })}>
@@ -431,14 +453,14 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
                 <option value="per-trade">After every trade</option>
               </Select>
             </Field>
-            <Field label="Daily loss limit ($, optional)" htmlFor="p-dll">
-              <NumberInput id="p-dll" value={rules.dailyLossLimit} onValue={(v) => setRules({ dailyLossLimit: v })} />
+            <Field label="Daily loss limit ($, optional)" htmlFor="p-dll" error={err("propRules.dailyLossLimit")}>
+              <NumberInput id="p-dll" value={rules.dailyLossLimit} onValue={(v) => setRules({ dailyLossLimit: v })} aria-invalid={!!err("propRules.dailyLossLimit")} />
             </Field>
-            <Field label="Consistency: best day max % of profit" htmlFor="p-cons">
-              <NumberInput id="p-cons" value={rules.consistencyMaxDayPct} onValue={(v) => setRules({ consistencyMaxDayPct: v })} />
+            <Field label="Consistency: best day max % of profit" htmlFor="p-cons" error={err("propRules.consistencyMaxDayPct")}>
+              <NumberInput id="p-cons" value={rules.consistencyMaxDayPct} onValue={(v) => setRules({ consistencyMaxDayPct: v })} aria-invalid={!!err("propRules.consistencyMaxDayPct")} />
             </Field>
-            <Field label="Minimum trading days" htmlFor="p-days">
-              <NumberInput id="p-days" value={rules.minTradingDays} onValue={(v) => setRules({ minTradingDays: v })} />
+            <Field label="Minimum trading days" htmlFor="p-days" error={err("propRules.minTradingDays")}>
+              <NumberInput id="p-days" value={rules.minTradingDays} onValue={(v) => setRules({ minTradingDays: v })} aria-invalid={!!err("propRules.minTradingDays")} />
             </Field>
             <label className="flex items-center gap-2 self-end pb-1.5 text-sm">
               <Checkbox checked={rules.lockAtStartingBalance} onChange={(e) => setRules({ lockAtStartingBalance: e.target.checked })} />
@@ -448,14 +470,14 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         )}
       </Card>
 
-      <Section title="Notes">
+      <Section id="notes" title="Notes">
         <Field label="Session notes" htmlFor="s-notes" wide>
           <Textarea id="s-notes" className="min-h-24" value={s.notes ?? ""} onChange={(e) => patch({ notes: e.target.value || undefined })} />
         </Field>
       </Section>
 
       <div className="sticky bottom-0 -mx-1 flex items-center justify-end gap-2 border-t border-border bg-background/95 px-1 py-3 backdrop-blur">
-        {submitted && !validation.ok && <span role="alert" className="mr-auto text-sm text-destructive">Fix the highlighted fields to save.</span>}
+        {submitted && !validation.ok && <ValidationStatusButton count={Object.keys(validation.errors).length} onClick={() => setSummaryOpen(true)} />}
         <Button type="button" variant="outline" onClick={() => router.back()}>
           Cancel
         </Button>
@@ -464,5 +486,7 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
         </Button>
       </div>
     </form>
+    <ValidationDialog open={summaryOpen && issues.length > 0} title="This session can't be saved yet" issues={issues} onClose={() => setSummaryOpen(false)} />
+    </>
   );
 }

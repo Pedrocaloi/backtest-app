@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CircleDot } from "lucide-react";
+import { CircleDot, TriangleAlert } from "lucide-react";
 import { Badge, Card } from "@/components/ui/controls";
 import { cn } from "@/lib/utils";
 import { LinkButton } from "@/shared/ui/link-button";
@@ -12,6 +12,7 @@ import { formatDuration, formatPrice } from "@/shared/lib/format";
 import { useMarketNow } from "@/shared/lib/use-market-now";
 import type { BacktestSession } from "@/modules/sessions/domain/types";
 import { isOpenTrade, minutesOpen } from "../domain/plan";
+import { FUTURE_ENTRY_WARNING, OPEN_TRADE_FUTURE_GRACE_MINUTES, isEntryInFuture } from "../domain/time-zone";
 import type { Trade } from "../domain/types";
 import { contractLabel } from "./trades-table";
 
@@ -69,6 +70,7 @@ export function OpenTradesPanel({
           <tbody>
             {open.map((t) => {
               const tick = t.instrumentSnapshot.tickSize;
+              const future = isEntryInFuture(t.entryTime, now, OPEN_TRADE_FUTURE_GRACE_MINUTES);
               return (
                 <tr key={t.id} className="cursor-pointer border-t border-border hover:bg-muted/40" onClick={() => router.push(`/trades/${t.id}`)}>
                   {showSession && <td className="max-w-56 truncate px-3 py-1.5 text-muted-foreground">{sessionName.get(t.sessionId) ?? "—"}</td>}
@@ -83,7 +85,16 @@ export function OpenTradesPanel({
                   <td className="px-3 py-1.5 text-right tabular">{formatPrice(t.stopLoss, tick)}</td>
                   <td className="px-3 py-1.5 text-right tabular">{t.takeProfit === undefined ? "—" : formatPrice(t.takeProfit, tick)}</td>
                   <td className="px-3 py-1.5 text-right tabular">{t.contracts}</td>
-                  <td className="whitespace-nowrap px-3 py-1.5 text-right tabular">{formatDuration(minutesOpen(t.entryTime, now))}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right tabular">
+                    {future ? (
+                      <Badge tone="warn" title={FUTURE_ENTRY_WARNING}>
+                        <TriangleAlert className="size-3" aria-hidden="true" />
+                        Entry time is in the future
+                      </Badge>
+                    ) : (
+                      formatDuration(minutesOpen(t.entryTime, now))
+                    )}
+                  </td>
                   <td className="px-3 py-1.5 text-right">
                     <LinkButton href={`/trades/${t.id}/edit?close=1`} size="sm" onClick={(e) => e.stopPropagation()}>
                       Close trade

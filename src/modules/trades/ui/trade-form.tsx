@@ -12,7 +12,11 @@ import { NotFound, PageHeader, PageSkeleton } from "@/shared/ui/primitives";
 import { newId, nowIso, todayLocalDate } from "@/shared/lib/id";
 import { useInstruments } from "@/modules/instruments/ui/use-instruments";
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
-import { useNowIso } from "@/shared/lib/use-market-now";
+import { useNowDate, useNowIso } from "@/shared/lib/use-market-now";
+import { humanizeZodMessage } from "@/shared/lib/zod-messages";
+import { useFailure } from "@/shared/ui/failure-dialog";
+import { focusFieldAfterDialog } from "@/shared/lib/focus-field";
+import { ValidationDialog, ValidationStatusButton, type ValidationBanner } from "@/shared/ui/validation-dialog";
 import { sessionKind, type BacktestSession, type LogMode } from "@/modules/sessions/domain/types";
 import { useSession } from "@/modules/sessions/infrastructure/sessions.repo";
 import {
@@ -37,7 +41,11 @@ import {
   SETUP_GRADE_OPTIONS,
   TIMEFRAME_SUGGESTIONS,
 } from "../domain/constants";
+import { partitionImages } from "../domain/image-rules";
+import { planTradeSave } from "../domain/save-plan";
 import { classifyMarketSession, datePart, marketTimeNow } from "../domain/market-time";
+import { detectBrowserTimeZone } from "../domain/time-zone";
+import { buildTimeZoneBanner, buildTradeIssues, tickHintFor, tradeFieldHints } from "../domain/trade-issues";
 import { deriveMainExitReason, planNudges, suggestLegReason } from "../domain/plan";
 import { buildQuickExit, quickExitBlocker, type QuickExitKind } from "../domain/quick-exit";
 import type { AttachmentStage, Confidence, Direction, ExitLeg, Trade } from "../domain/types";
@@ -56,6 +64,7 @@ import {
 import { Collapsible, DateTimeInput, F, ImageDropZone, MistakesPicker, OptionSelect, StageSelect, Thumb, type PendingImage } from "./trade-form-parts";
 import { QuickLogCard } from "./trade-form-quick";
 import { TradePreview } from "./trade-preview";
+import { tradeAnchors } from "./trade-field-anchors";
 import { chartSnapshotOf, relatedContracts, type InstrumentSpec } from "@/modules/instruments/domain/instruments";
 
 /* -------------------------------------------------------------------------- */
@@ -143,15 +152,6 @@ function normalize(d: Draft): Draft {
   };
 }
 
-function errorSection(key: string): string {
-  if (/^(symbol|direction|entryTime|timeframe)/.test(key)) return "basics";
-  if (/^(entryPrice|plannedEntryPrice|contracts|entryType|stopLoss|takeProfit)/.test(key)) return "entry";
-  if (/^(exits|exitTime)/.test(key)) return "exits";
-  if (/^(maePrice|mfePrice)/.test(key)) return "excursion";
-  if (/^(commission|slippageTicks)/.test(key)) return "costs";
-  return "other";
-}
-
 /* -------------------------------------------------------------------------- */
 /* Page wrapper: loads everything the form needs                               */
 /* -------------------------------------------------------------------------- */
@@ -209,7 +209,14 @@ function TradeForm({
   });
   const [sessionTouched, setSessionTouched] = React.useState(isEdit);
   const [submitted, setSubmitted] = React.useState(false);
+  const [summaryOpen, setSummaryOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  /** In-flight guard that is true synchronously (state is not): blocks a second submit before the buttons re-render disabled. */
+  const savingRef = React.useRef(false);
+  /** The trade as stored by this form's first successful save; null until then (and again after "Save & next"). */
+  const storedRef = React.useRef<Trade | null>(null);
+  const failure = useFailure();
+  const now = useNowDate();
   const [flash, setFlash] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState<PendingImage[]>([]);
   const [outcomeMode, setOutcomeMode] = React.useState<"closed" | "open">(closeFlow ? "closed" : existing && existing.exits.length === 0 ? "open" : "closed");
@@ -249,11 +256,48 @@ function TradeForm({
   const msg = (k: string): string | undefined => {
     if (!submitted) return undefined;
     const m = validation.errors[k];
-    if (!m) return undefined;
-    return /expected number|NaN|expected string/i.test(m) ? "Required" : m;
+    return m ? humanizeZodMessage(m) : undefined;
   };
-  const warn = (field: string) => warnings.find((w) => w.field === field)?.message;
-  const errorSections = new Set(submitted ? Object.keys(validation.errors).map(errorSection) : []);
+  const browserTimeZone = React.useMemo(() => detectBrowserTimeZone(), []);
+  /** Hints under an inline error: the same ones the validation dialog lists. */
+  const hintsFor = (k: string): string[] | undefined => {
+    const m = submitted ? validation.errors[k] : undefined;
+    return m ? tradeFieldHints(k, m, normalized, { now, browserTimeZone, quick }) : undefined;
+  };
+  /** Soft warning for a field (off the tick grid), with the nearest valid prices. */
+  const warn = (field: string) => {
+    const w = warnings.find((x) => x.field === field)?.message;
+    if (!w) return undefined;
+    const near = tickHintFor(field, normalized);
+    return near ? `${w}. ${near}` : w;
+  };
+  const issues = React.useMemo(
+    () =>
+      submitted && !validation.ok
+        ? buildTradeIssues(validation.errors, normalized, { now, browserTimeZone, quick, anchorsFor: (path, section) => tradeAnchors(path, section, quick) })
+        : [],
+    [submitted, validation, normalized, now, browserTimeZone, quick],
+  );
+  const errorSections = new Set(issues.map((i) => i.sectionId));
+  /** The time-zone case (entry later than now in New York) is explained once, above the rows, with a fix for the entry time. */
+  const timeZoneBanner = submitted && !validation.ok ? buildTimeZoneBanner(validation.errors, normalized, { now, browserTimeZone }) : null;
+  const dialogBanner: ValidationBanner | null = timeZoneBanner
+    ? {
+        title: timeZoneBanner.title,
+        lines: timeZoneBanner.lines,
+        actions: [
+          {
+            key: "go-to-entry",
+            label: "Go to entry time",
+            onClick: () => {
+              setSummaryOpen(false);
+              focusFieldAfterDialog(tradeAnchors("entryTime", "basics", quick));
+            },
+          },
+          ...(timeZoneBanner.shift ? [{ key: "use-shifted", label: timeZoneBanner.shift.label, onClick: () => applyShiftedEntry(timeZoneBanner.shift!.entryTime) }] : []),
+        ],
+      }
+    : null;
 
   const equity = React.useMemo(() => {
     const others = trades.filter((t) => t.id !== d.id);
@@ -262,11 +306,16 @@ function TradeForm({
   }, [trades, session, d.id]);
 
   /* ---- paste + files ---- */
-  const addFiles = React.useCallback((files: File[], stage?: AttachmentStage) => {
-    const imgs = files.filter((f) => f.type.startsWith("image/"));
-    if (imgs.length === 0) return;
-    setPending((p) => [...p, ...imgs.map((blob) => ({ id: newId(), blob, caption: "", ...(stage ? { stage } : {}) }))]);
-  }, []);
+  const addFiles = React.useCallback(
+    (files: File[], stage?: AttachmentStage) => {
+      const { accepted, rejected } = partitionImages(files);
+      // The failure dialog explains the first rejected file (not an image, or over 15 MB); the others are skipped the same way.
+      if (rejected.length > 0) failure.report(rejected[0], "adding the screenshot");
+      if (accepted.length === 0) return;
+      setPending((p) => [...p, ...accepted.map((blob) => ({ id: newId(), blob, caption: "", ...(stage ? { stage } : {}) }))]);
+    },
+    [failure],
+  );
   const addPasted = React.useCallback((files: File[]) => addFiles(files, defaultStage), [addFiles, defaultStage]);
   React.useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -298,6 +347,13 @@ function TradeForm({
   function setEntryTime(v: string | undefined) {
     const t = v ?? "";
     patch({ entryTime: t, ...(sessionTouched || !v ? {} : { marketSession: classifyMarketSession(t) }) });
+  }
+  /** "Use HH:MM (New York)" in the validation dialog: sets the entry, re-validates, and closes the dialog when nothing else is wrong. */
+  function applyShiftedEntry(entryTime: string) {
+    setEntryTime(entryTime);
+    if (validateTrade({ ...normalized, entryTime }).ok) setSummaryOpen(false);
+    // The opener button unmounts once validation passes: move focus to the entry time field.
+    focusFieldAfterDialog(tradeAnchors("entryTime", "basics", quick));
   }
   function setSymbol(symbol: string) {
     const inst = instruments.find((i) => i.symbol === symbol);
@@ -355,19 +411,30 @@ function TradeForm({
 
   /* ---- save ---- */
   async function submit(next: boolean) {
+    // Synchronous in-flight guard: Ctrl+Enter and a fast double click reach here before `saving` re-renders the buttons disabled.
+    if (savingRef.current) return;
     setSubmitted(true);
     const finalTrade = normalized;
     const v = validateTrade(finalTrade);
     if (!v.ok) {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-invalid="true"], [role="alert"]')?.scrollIntoView({ block: "center", behavior: "smooth" }));
+      setSummaryOpen(true);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
-      const stored = await saveTrade(finalTrade, { isNew: !isEdit });
-      for (const p of pending) await addAttachment(stored.id, p.blob, p.caption.trim() || undefined, p.stage);
-      setPending([]);
+      // After the first successful save the trade exists: a retry (say, after a screenshot failed) updates it
+      // instead of inserting a second one with a new number.
+      const plan = planTradeSave(finalTrade, { isEdit, saved: storedRef.current });
+      const stored = await saveTrade(plan.trade, { isNew: plan.isNew });
+      storedRef.current = stored;
+      // Each screenshot leaves `pending` as soon as it is stored, so a retry never attaches it twice.
+      for (const p of pending) {
+        await addAttachment(stored.id, p.blob, p.caption.trim() || undefined, p.stage);
+        setPending((list) => list.filter((x) => x.id !== p.id));
+      }
       if (next) {
+        storedRef.current = null;
         const fresh = blankDraft(session, instruments, stored, nowIso(), forward || quick);
         setD(fresh);
         setCrossOn(!!fresh.chartSymbol);
@@ -380,7 +447,10 @@ function TradeForm({
       } else {
         router.push(quick ? `/sessions/${session.id}` : `/trades/${stored.id}`);
       }
+    } catch (error) {
+      failure.report(error, closeFlow ? "closing the trade" : "saving the trade");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -395,6 +465,7 @@ function TradeForm({
   const legTotal = d.exits.reduce((s, e) => s + (Number.isFinite(e.contracts) ? e.contracts : 0), 0);
 
   return (
+    <>
     <form
       noValidate
       onSubmit={(e) => {
@@ -456,12 +527,13 @@ function TradeForm({
               onFiles={(files) => addFiles(files, "entry")}
               onRemovePending={(id) => setPending((list) => list.filter((x) => x.id !== id))}
               msg={msg}
+              hints={hintsFor}
               warn={warn}
             />
           </div>
         ) : (
         <div className="flex min-w-0 flex-col gap-3">
-          <Collapsible title="1. Basics" defaultOpen={!closeFlow} forceOpen={errorSections.has("basics")}>
+          <Collapsible id="sec-basics" title="1. Basics" defaultOpen={!closeFlow} forceOpen={errorSections.has("basics")}>
             <F label="Symbol" htmlFor="t-symbol" error={msg("symbol")}>
               <select
                 id="t-symbol"
@@ -506,8 +578,8 @@ function TradeForm({
                 options={[{ value: "long", label: "Long" }, { value: "short", label: "Short" }]}
               />
             </F>
-            <F label="Entry time (exchange-local)" htmlFor="t-entry-time" error={msg("entryTime")}>
-              <DateTimeInput id="t-entry-time" value={d.entryTime} onChange={setEntryTime} invalid={!!msg("entryTime")} />
+            <F label="Entry time (exchange-local)" htmlFor="t-entry-time" error={msg("entryTime")} errorHints={hintsFor("entryTime")}>
+              <DateTimeInput id="t-entry-time" kind="entry" value={d.entryTime} onChange={setEntryTime} invalid={!!msg("entryTime")} />
             </F>
             <F label="Timeframe" htmlFor="t-tf">
               <Input id="t-tf" list="t-tf-list" value={d.timeframe ?? ""} onChange={(e) => patch({ timeframe: e.target.value })} />
@@ -532,8 +604,8 @@ function TradeForm({
             </F>
           </Collapsible>
 
-          <Collapsible title="2. Entry & risk" defaultOpen={!closeFlow} forceOpen={errorSections.has("entry")}>
-            <F label="Entry price" htmlFor="t-entry" error={msg("entryPrice") ?? undefined} hint={warn("entryPrice")}>
+          <Collapsible id="sec-entry" title="2. Entry & risk" defaultOpen={!closeFlow} forceOpen={errorSections.has("entry")}>
+            <F label="Entry price" htmlFor="t-entry" error={msg("entryPrice")} errorHints={hintsFor("entryPrice")} hint={warn("entryPrice")}>
               <NumberInput id="t-entry" value={fin(d.entryPrice)} onValue={(v) => patch({ entryPrice: v ?? NaN })} aria-invalid={!!msg("entryPrice")} />
             </F>
             {(sessionKind(session) === "forward" || d.plannedEntryPrice !== undefined) && (
@@ -541,10 +613,10 @@ function TradeForm({
                 <NumberInput id="t-planned" value={d.plannedEntryPrice} onValue={(v) => patch({ plannedEntryPrice: v })} aria-invalid={!!msg("plannedEntryPrice")} />
               </F>
             )}
-            <F label="Stop loss" htmlFor="t-stop" error={msg("stopLoss")} hint={warn("stopLoss")}>
+            <F label="Stop loss" htmlFor="t-stop" error={msg("stopLoss")} errorHints={hintsFor("stopLoss")} hint={warn("stopLoss")}>
               <NumberInput id="t-stop" value={fin(d.stopLoss)} onValue={(v) => patch({ stopLoss: v ?? NaN })} aria-invalid={!!msg("stopLoss")} />
             </F>
-            <F label="Take profit (optional)" htmlFor="t-target" error={msg("takeProfit")} hint={warn("takeProfit")}>
+            <F label="Take profit (optional)" htmlFor="t-target" error={msg("takeProfit")} errorHints={hintsFor("takeProfit")} hint={warn("takeProfit")}>
               <NumberInput id="t-target" value={d.takeProfit} onValue={(v) => patch({ takeProfit: v })} aria-invalid={!!msg("takeProfit")} />
             </F>
             <F label="Contracts" htmlFor="t-contracts" error={msg("contracts")}>
@@ -573,13 +645,13 @@ function TradeForm({
                 <div className="col-span-2 flex flex-col gap-2 md:col-span-3">
                   {d.exits.map((leg, i) => (
                     <div key={i} className="grid grid-cols-2 items-start gap-2 rounded-lg border border-border p-2 md:grid-cols-[1fr_5rem_1.4fr_1fr_auto]">
-                      <F label={`Leg ${i + 1} price`} htmlFor={`leg-price-${i}`} error={msg(`exits.${i}.price`)} hint={warn(`exits.${i}.price`)}>
+                      <F label={`Leg ${i + 1} price`} htmlFor={`leg-price-${i}`} error={msg(`exits.${i}.price`)} errorHints={hintsFor(`exits.${i}.price`)} hint={warn(`exits.${i}.price`)}>
                         <NumberInput id={`leg-price-${i}`} value={fin(leg.price)} onValue={(v) => setLeg(i, { price: v ?? NaN })} aria-invalid={!!msg(`exits.${i}.price`)} />
                       </F>
                       <F label="Contracts" htmlFor={`leg-qty-${i}`} error={msg(`exits.${i}.contracts`)}>
                         <NumberInput id={`leg-qty-${i}`} value={fin(leg.contracts)} onValue={(v) => setLeg(i, { contracts: v ?? NaN })} aria-invalid={!!msg(`exits.${i}.contracts`)} />
                       </F>
-                      <F label="Time" htmlFor={`leg-time-${i}`} error={msg(`exits.${i}.time`)}>
+                      <F label="Time" htmlFor={`leg-time-${i}`} error={msg(`exits.${i}.time`)} errorHints={hintsFor(`exits.${i}.time`)}>
                         <DateTimeInput id={`leg-time-${i}`} value={leg.time} onChange={(time) => setLeg(i, { time })} invalid={!!msg(`exits.${i}.time`)} />
                       </F>
                       <F label="Reason" htmlFor={`leg-reason-${i}`}>
@@ -591,12 +663,17 @@ function TradeForm({
                     </div>
                   ))}
                   {msg("exits") && (
-                    <p role="alert" className="text-xs text-destructive">
-                      {msg("exits")}
-                    </p>
+                    <div role="alert" className="text-xs">
+                      <p className="text-destructive">{msg("exits")}</p>
+                      {hintsFor("exits")?.map((h) => (
+                        <p key={h} className="mt-1 text-[11px] text-muted-foreground">
+                          {h}
+                        </p>
+                      ))}
+                    </div>
                   )}
                   <div className="flex flex-wrap gap-2">
-                    <Button type="button" variant="outline" size="sm" onClick={addLeg}>
+                    <Button id="t-add-leg" type="button" variant="outline" size="sm" onClick={addLeg}>
                       <Plus data-icon="inline-start" />
                       Add exit leg
                     </Button>
@@ -618,7 +695,7 @@ function TradeForm({
                     })}
                   </div>
                 </div>
-                <F label="Overall exit time (optional)" htmlFor="t-exit-time" error={msg("exitTime")} hint="Defaults to the last leg time.">
+                <F label="Overall exit time (optional)" htmlFor="t-exit-time" error={msg("exitTime")} errorHints={hintsFor("exitTime")} hint="Defaults to the last leg time.">
                   <DateTimeInput id="t-exit-time" value={d.exitTime} onChange={(exitTime) => patch({ exitTime })} invalid={!!msg("exitTime")} />
                 </F>
                 <F label="Main exit reason" htmlFor="t-exit-reason">
@@ -634,17 +711,17 @@ function TradeForm({
             )}
           </Collapsible>
 
-          <Collapsible title="4. Excursion (MAE / MFE)" hint="worst and best price while in the trade" forceOpen={errorSections.has("excursion")}>
-            <F label="MAE price (worst)" htmlFor="t-mae" error={msg("maePrice")} hint={warn("maePrice")}>
+          <Collapsible id="sec-excursion" title="4. Excursion (MAE / MFE)" hint="worst and best price while in the trade" forceOpen={errorSections.has("excursion")}>
+            <F label="MAE price (worst)" htmlFor="t-mae" error={msg("maePrice")} errorHints={hintsFor("maePrice")} hint={warn("maePrice")}>
               <NumberInput id="t-mae" value={d.maePrice} onValue={(v) => patch({ maePrice: v })} aria-invalid={!!msg("maePrice")} />
             </F>
-            <F label="MFE price (best)" htmlFor="t-mfe" error={msg("mfePrice")} hint={warn("mfePrice")}>
+            <F label="MFE price (best)" htmlFor="t-mfe" error={msg("mfePrice")} errorHints={hintsFor("mfePrice")} hint={warn("mfePrice")}>
               <NumberInput id="t-mfe" value={d.mfePrice} onValue={(v) => patch({ mfePrice: v })} aria-invalid={!!msg("mfePrice")} />
             </F>
             <p className="self-end text-xs text-muted-foreground">Powers exit efficiency, stop heat and the stop/target optimizer.</p>
           </Collapsible>
 
-          <Collapsible title="5. Costs" hint={`session default: $${session.commissionPerContractRT} per contract RT, ${session.slippageTicksPerSide} ticks per side`} forceOpen={errorSections.has("costs")}>
+          <Collapsible id="sec-costs" title="5. Costs" hint={`session default: $${session.commissionPerContractRT} per contract RT, ${session.slippageTicksPerSide} ticks per side`} forceOpen={errorSections.has("costs")}>
             <F label="Commission override ($ total)" htmlFor="t-comm" error={msg("commission")}>
               <NumberInput id="t-comm" value={d.commission} onValue={(v) => patch({ commission: v })} placeholder="Auto" />
             </F>
@@ -653,7 +730,7 @@ function TradeForm({
             </F>
           </Collapsible>
 
-          <Collapsible title="6. Setup & checklist" defaultOpen={!closeFlow}>
+          <Collapsible id="sec-setup" title="6. Setup & checklist" defaultOpen={!closeFlow} forceOpen={errorSections.has("setup")}>
             <F label="Setup" htmlFor="t-setup" hint="Free text. Past setups are suggested.">
               <Input id="t-setup" list="t-setup-list" value={d.setup} onChange={(e) => patch({ setup: e.target.value })} />
               <datalist id="t-setup-list">
@@ -683,7 +760,7 @@ function TradeForm({
             )}
           </Collapsible>
 
-          <Collapsible title="7. Market context">
+          <Collapsible id="sec-context" title="7. Market context" forceOpen={errorSections.has("context")}>
             <F label="Market condition" htmlFor="t-cond">
               <OptionSelect id="t-cond" value={d.marketCondition} options={MARKET_CONDITION_OPTIONS} onChange={(v) => v && patch({ marketCondition: v })} />
             </F>
@@ -707,7 +784,7 @@ function TradeForm({
             </F>
           </Collapsible>
 
-          <Collapsible title="8. Levels & order flow">
+          <Collapsible id="sec-levels" title="8. Levels & order flow" forceOpen={errorSections.has("levels")}>
             <div className="col-span-2 md:col-span-3">
               <p className="mb-1 text-xs font-medium text-muted-foreground">Key levels in play</p>
               <div className="flex flex-wrap gap-1.5" role="group" aria-label="Key levels">
@@ -730,7 +807,7 @@ function TradeForm({
             </div>
           </Collapsible>
 
-          <Collapsible title="9. News">
+          <Collapsible id="sec-news" title="9. News" forceOpen={errorSections.has("news")}>
             <F label="News context" htmlFor="t-news">
               <OptionSelect id="t-news" value={d.newsEvent} options={NEWS_EVENT_OPTIONS} onChange={(v) => v && patch({ newsEvent: v })} />
             </F>
@@ -749,7 +826,7 @@ function TradeForm({
             )}
           </Collapsible>
 
-          <Collapsible title="10. Review, psychology & screenshots" defaultOpen={!closeFlow}>
+          <Collapsible id="sec-review" title="10. Review, psychology & screenshots" defaultOpen={!closeFlow} forceOpen={errorSections.has("review")}>
             <label className="col-span-2 flex items-center gap-2 text-sm md:col-span-3">
               <Checkbox checked={d.followedPlan} onChange={(e) => patch({ followedPlan: e.target.checked })} />
               I followed my rules (self-assessed)
@@ -781,8 +858,8 @@ function TradeForm({
                 <div className="flex flex-wrap gap-3">
                   {(existingAttachments ?? []).map((a) => (
                     <div key={a.id} className="flex flex-col gap-1">
-                      <Thumb blob={a.blob} caption={a.caption} onRemove={() => removeAttachment(a.id)} />
-                      <StageSelect value={a.stage} onChange={(stage) => void updateAttachmentStage(a.id, stage)} />
+                      <Thumb blob={a.blob} caption={a.caption} onRemove={() => void failure.guard("removing the screenshot", () => removeAttachment(a.id))} />
+                      <StageSelect value={a.stage} onChange={(stage) => void failure.guard("updating the screenshot", () => updateAttachmentStage(a.id, stage))} />
                     </div>
                   ))}
                   {pending.map((p) => (
@@ -812,11 +889,7 @@ function TradeForm({
       </div>
 
       <div className="sticky bottom-0 z-10 -mx-1 mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-background/95 px-1 py-3 backdrop-blur">
-        {submitted && !validation.ok && (
-          <span role="alert" className="mr-auto text-sm text-destructive">
-            {Object.keys(validation.errors).length} field{Object.keys(validation.errors).length === 1 ? "" : "s"} need attention.
-          </span>
-        )}
+        {submitted && !validation.ok && <ValidationStatusButton count={Object.keys(validation.errors).length} onClick={() => setSummaryOpen(true)} />}
         <Button type="button" variant="outline" onClick={() => router.back()}>
           Cancel
         </Button>
@@ -830,5 +903,13 @@ function TradeForm({
         </Button>
       </div>
     </form>
+    <ValidationDialog
+      open={summaryOpen && issues.length > 0}
+      title={closeFlow ? "This trade can't be closed yet" : "This trade can't be saved yet"}
+      issues={issues}
+      banner={dialogBanner}
+      onClose={() => setSummaryOpen(false)}
+    />
+    </>
   );
 }

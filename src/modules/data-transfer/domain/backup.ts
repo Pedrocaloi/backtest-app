@@ -2,7 +2,10 @@ import { z } from "zod";
 import type { InstrumentSpec } from "@/modules/instruments/domain/instruments";
 import { sessionSchema } from "@/modules/sessions/domain/schema";
 import type { AppSettings, BacktestSession } from "@/modules/sessions/domain/types";
+import { describeTradePath } from "@/modules/trades/domain/field-labels";
 import { tradeBaseSchema } from "@/modules/trades/domain/validation";
+import { humanizeZodMessage } from "@/shared/lib/zod-messages";
+import { describeSessionPath } from "@/modules/sessions/domain/field-labels";
 import type { AttachmentStage, Trade } from "@/modules/trades/domain/types";
 
 export const BACKUP_APP = "backtest-journal";
@@ -79,22 +82,51 @@ export function serializeBackup(backup: BackupFile): string {
   return JSON.stringify(backup);
 }
 
-export type ParseBackupResult = { ok: true; backup: BackupFile } | { ok: false; error: string };
+/** `problem` is the first schema problem in plain English ("Trade 3 · Direction: Pick an option"). */
+export type ParseBackupResult = { ok: true; backup: BackupFile } | { ok: false; error: string; problem?: string };
+
+const COLLECTIONS: Record<string, string> = {
+  sessions: "Session",
+  trades: "Trade",
+  customInstruments: "Custom instrument",
+  attachments: "Screenshot",
+};
+
+/** "trades.2.exits.0.time" -> "Trade 3 · Exit leg 1 · Time". Only describes where the problem is, not what it is. */
+export function describeBackupPath(path: readonly PropertyKey[]): string {
+  const [root, index, ...rest] = path.map(String);
+  if (!root) return "The file";
+  if (root === "settings") return rest.length || index ? `Settings · ${[index, ...rest].filter(Boolean).join(".")}` : "Settings";
+  const noun = COLLECTIONS[root];
+  if (!noun) return root;
+  if (index === undefined) return `${noun}s`;
+  const where = `${noun} ${Number(index) + 1}`;
+  if (rest.length === 0) return where;
+  const sub = rest.join(".");
+  const label =
+    root === "trades" ? describeTradePath(sub).label : root === "sessions" ? describeSessionPath(sub).label : sub;
+  return `${where} · ${label}`;
+}
 
 export function parseBackup(text: string): ParseBackupResult {
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
-    return { ok: false, error: "File is not valid JSON." };
+    return { ok: false, error: "File is not valid JSON.", problem: "The file is not valid JSON." };
   }
   if (typeof json === "object" && json !== null && (json as { app?: unknown }).app !== BACKUP_APP) {
-    return { ok: false, error: `Not a ${BACKUP_APP} backup file.` };
+    return { ok: false, error: `Not a ${BACKUP_APP} backup file.`, problem: "The file does not come from this app." };
   }
   const r = backupSchema.safeParse(json);
   if (!r.success) {
     const issue = r.error.issues[0];
-    return { ok: false, error: `Invalid backup: ${issue.path.join(".") || "root"} - ${issue.message}` };
+    const message = humanizeZodMessage(issue.message);
+    return {
+      ok: false,
+      error: `Invalid backup: ${issue.path.join(".") || "root"} - ${message}`,
+      problem: `${describeBackupPath(issue.path)}: ${message}`,
+    };
   }
   return { ok: true, backup: r.data as BackupFile };
 }

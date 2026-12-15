@@ -2,6 +2,7 @@
 
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/shared/db/db";
+import { RecordNotFoundError } from "@/shared/lib/app-errors";
 import { newId, nowIso } from "@/shared/lib/id";
 import { DEFAULT_SETTINGS, type AppSettings, type BacktestSession } from "../domain/types";
 
@@ -15,14 +16,16 @@ export function useSession(id: string | undefined): BacktestSession | null | und
   return useLiveQuery(async () => (id ? ((await db.sessions.get(id)) ?? null) : null), [id]);
 }
 
-export async function saveSession(session: BacktestSession): Promise<void> {
+/** Saves a session. With `isNew: false`, a session deleted meanwhile (another tab) throws RecordNotFoundError instead of being recreated. */
+export async function saveSession(session: BacktestSession, opts: { isNew?: boolean } = {}): Promise<void> {
+  if (opts.isNew === false && (await db.sessions.get(session.id)) === undefined) throw new RecordNotFoundError("session");
   await db.sessions.put({ ...session, updatedAt: nowIso() });
 }
 
 /** Copies a session (rules, risk, checklist) without its trades. */
-export async function duplicateSession(id: string): Promise<string | null> {
+export async function duplicateSession(id: string): Promise<string> {
   const src = await db.sessions.get(id);
-  if (!src) return null;
+  if (!src) throw new RecordNotFoundError("session");
   const copyId = newId();
   const now = nowIso();
   await db.sessions.add({
@@ -38,7 +41,11 @@ export async function duplicateSession(id: string): Promise<string | null> {
 }
 
 export async function setSessionStatus(id: string, status: BacktestSession["status"]): Promise<void> {
-  await db.sessions.update(id, { status, updatedAt: nowIso() });
+  // update() resolves 0 for a missing key AND for an unchanged record, so existence is checked explicitly.
+  await db.transaction("rw", db.sessions, async () => {
+    if (!(await db.sessions.get(id))) throw new RecordNotFoundError("session");
+    await db.sessions.update(id, { status, updatedAt: nowIso() });
+  });
 }
 
 /** Deleting a session cascades to its trades and their attachments in one transaction. */

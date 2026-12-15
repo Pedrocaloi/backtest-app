@@ -4,10 +4,12 @@ import * as React from "react";
 import { Database, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/shared/ui/primitives";
+import { useFailure } from "@/shared/ui/failure-dialog";
 import { LinkButton } from "@/shared/ui/link-button";
 import { loadDemoData } from "../infrastructure/data-ops";
 
 export function LoadDemoButton({ variant = "outline" }: { variant?: "outline" | "default" }) {
+  const failure = useFailure();
   const [busy, setBusy] = React.useState(false);
   return (
     <Button
@@ -16,7 +18,7 @@ export function LoadDemoButton({ variant = "outline" }: { variant?: "outline" | 
       onClick={async () => {
         setBusy(true);
         try {
-          await loadDemoData();
+          await failure.guard("loading the demo data", loadDemoData);
         } finally {
           setBusy(false);
         }

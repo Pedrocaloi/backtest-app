@@ -11,6 +11,7 @@ import { Select } from "@/components/ui/controls";
 import { cn } from "@/lib/utils";
 import { logTradeHref } from "@/modules/sessions/domain/types";
 import { useSessions } from "@/modules/sessions/infrastructure/sessions.repo";
+import { FailureProvider, UnhandledRejectionGuard } from "./failure-dialog";
 import { LinkButton } from "./link-button";
 
 const NAV = [
@@ -119,7 +120,9 @@ function LogTradeButton() {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   return (
-    <div className="flex min-h-screen">
+    <FailureProvider>
+      <UnhandledRejectionGuard />
+      <div className="flex min-h-screen">
       <aside className="sticky top-0 flex h-screen w-14 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:w-52">
         <Link href="/" className="flex h-12 items-center gap-2 px-3.5 font-semibold tracking-tight">
           <FlaskConical className="size-5 shrink-0 text-primary" aria-hidden="true" />
@@ -158,6 +161,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
         <main className="min-w-0 flex-1 p-4 lg:p-6">{children}</main>
       </div>
-    </div>
+      </div>
+    </FailureProvider>
   );
 }

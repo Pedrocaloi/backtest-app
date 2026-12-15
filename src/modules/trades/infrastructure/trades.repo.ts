@@ -2,7 +2,9 @@
 
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/shared/db/db";
+import { RecordNotFoundError } from "@/shared/lib/app-errors";
 import { newId, nowIso } from "@/shared/lib/id";
+import { assertAttachable } from "../domain/image-rules";
 import { applyPlanOnSave } from "../domain/plan";
 import { coverOf } from "../domain/screenshots";
 import type { Attachment, AttachmentStage, Trade } from "../domain/types";
@@ -61,11 +63,13 @@ export async function getTrade(id: string): Promise<Trade | undefined> {
 /**
  * Insert (assigning the next number in the session) or update. Returns the stored trade.
  * The plan is frozen / logged here (see applyPlanOnSave), so every save path goes through the same rules.
+ * Saving an existing trade that was deleted meanwhile (another tab) throws RecordNotFoundError instead of silently recreating it.
  */
 export async function saveTrade(trade: Trade, opts: { isNew: boolean; freezePlan?: boolean }): Promise<Trade> {
   return db.transaction("rw", db.trades, async () => {
     const now = nowIso();
     const previous = opts.isNew ? undefined : await db.trades.get(trade.id);
+    if (!opts.isNew && !previous) throw new RecordNotFoundError("trade");
     const stored: Trade = { ...applyPlanOnSave(trade, previous, now, { freezePlan: opts.freezePlan }), updatedAt: now };
     if (opts.isNew) stored.tradeNumber = await nextTradeNumber(trade.sessionId);
     await db.trades.put(stored);
@@ -73,9 +77,10 @@ export async function saveTrade(trade: Trade, opts: { isNew: boolean; freezePlan
   });
 }
 
-export async function duplicateTrade(id: string): Promise<string | null> {
+/** Copies a trade and returns the id of the copy. Throws RecordNotFoundError when the source is gone. */
+export async function duplicateTrade(id: string): Promise<string> {
   const src = await db.trades.get(id);
-  if (!src) return null;
+  if (!src) throw new RecordNotFoundError("trade");
   // A duplicate is a plain trade: it never inherits or freezes a plan (see applyPlanOnSave).
   const copy: Trade = { ...src, id: newId(), createdAt: nowIso(), updatedAt: nowIso() };
   const stored = await saveTrade(copy, { isNew: true, freezePlan: false });
@@ -90,7 +95,10 @@ export async function deleteTrades(ids: string[]): Promise<void> {
   });
 }
 
+/** Stores a screenshot. Throws ImageRejectedError for a non-image or an image over 15 MB, RecordNotFoundError when the trade is gone. */
 export async function addAttachment(tradeId: string, blob: Blob, caption?: string, stage?: AttachmentStage): Promise<Attachment> {
+  assertAttachable(blob);
+  if ((await db.trades.where("id").equals(tradeId).count()) === 0) throw new RecordNotFoundError("trade");
   const att: Attachment = { id: newId(), tradeId, blob, mimeType: blob.type || "image/png", caption, ...(stage ? { stage } : {}), createdAt: nowIso() };
   await db.attachments.add(att);
   return att;
@@ -100,13 +108,23 @@ export async function removeAttachment(id: string): Promise<void> {
   await db.attachments.delete(id);
 }
 
+/**
+ * Dexie's update() resolves 0 both for a missing key and for a value that is already stored, so its count is not an
+ * existence check. Existence is verified with get() inside the same transaction as the write.
+ */
 export async function updateAttachmentCaption(id: string, caption: string): Promise<void> {
-  await db.attachments.update(id, { caption });
+  await db.transaction("rw", db.attachments, async () => {
+    if (!(await db.attachments.get(id))) throw new RecordNotFoundError("screenshot");
+    await db.attachments.update(id, { caption });
+  });
 }
 
 /** Tags a screenshot as the entry or the result one, or clears the tag (untagged). */
 export async function updateAttachmentStage(id: string, stage: AttachmentStage | undefined): Promise<void> {
-  await db.attachments.update(id, { stage });
+  await db.transaction("rw", db.attachments, async () => {
+    if (!(await db.attachments.get(id))) throw new RecordNotFoundError("screenshot");
+    await db.attachments.update(id, { stage });
+  });
 }
 
 /** The screenshot shown as the card image of a trade: the result one when it exists, otherwise the first. */

@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/controls";
 import { Segmented } from "@/components/ui/tabs";
 import { EmptyState, PageHeader, PageSkeleton, Signed, ConfirmDialog } from "@/shared/ui/primitives";
 import { LinkButton } from "@/shared/ui/link-button";
+import { useFailure } from "@/shared/ui/failure-dialog";
 import { LoadDemoButton } from "@/modules/data-transfer/ui/demo-actions";
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
 import { computeMetrics, type Metrics } from "@/modules/analytics/domain/metrics";
@@ -37,6 +38,7 @@ export function statusTone(s: SessionStatus): "pos" | "info" | "neutral" {
 
 export function SessionsList() {
   const router = useRouter();
+  const failure = useFailure();
   const sessions = useSessions();
   const trades = useTrades();
   const [filter, setFilter] = React.useState<StatusFilter>("all");
@@ -170,8 +172,8 @@ export function SessionsList() {
                             size="icon-sm"
                             aria-label={`Duplicate ${s.name}`}
                             onClick={async () => {
-                              const id = await duplicateSession(s.id);
-                              if (id) router.push(`/sessions/${id}/edit`);
+                              const r = await failure.guard("duplicating the session", () => duplicateSession(s.id));
+                              if (r.ok) router.push(`/sessions/${r.value}/edit`);
                             }}
                           >
                             <Copy />
@@ -180,7 +182,11 @@ export function SessionsList() {
                             variant="ghost"
                             size="icon-sm"
                             aria-label={s.status === "archived" ? `Restore ${s.name}` : `Archive ${s.name}`}
-                            onClick={() => setSessionStatus(s.id, s.status === "archived" ? "active" : "archived")}
+                            onClick={() =>
+                              void failure.guard(s.status === "archived" ? "restoring the session" : "archiving the session", () =>
+                                setSessionStatus(s.id, s.status === "archived" ? "active" : "archived"),
+                              )
+                            }
                           >
                             {s.status === "archived" ? <ArchiveRestore /> : <Archive />}
                           </Button>
@@ -226,6 +232,7 @@ export function DeleteSessionDialog({
       title={`Delete "${session?.name ?? ""}"?`}
       description={`This permanently deletes the session, its ${tradeCount} trade${tradeCount === 1 ? "" : "s"} and their screenshots. It cannot be undone. Consider archiving instead.`}
       confirmLabel="Delete session"
+      failureAction="deleting the session"
       onCancel={onClose}
       onConfirm={async () => {
         if (session) await deleteSession(session.id);

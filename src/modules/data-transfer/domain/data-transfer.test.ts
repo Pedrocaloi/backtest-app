@@ -68,7 +68,8 @@ describe("CSV", () => {
     expect(r.totalRows).toBe(6);
     expect(r.trades).toHaveLength(2);
     expect(r.trades.map((t) => t.tradeNumber)).toEqual([1, 2]);
-    expect(r.errors.map((e) => e.row)).toEqual([2, 3, 4, 5]);
+    // File lines (the header is line 1): the first data row, on line 2, is valid.
+    expect(r.errors.map((e) => e.row)).toEqual([3, 4, 5, 6]);
     expect(r.errors[0].messages.join(" ")).toMatch(/below entry/);
     expect(r.errors[1].messages.join(" ")).toMatch(/unknown instrument/);
     expect(r.errors[2].messages.join(" ")).toMatch(/direction/);

@@ -257,6 +257,9 @@ dialog.bj-dialog {
   width: 100%;
   margin: auto;
 }
+dialog.bj-dialog.bj-dialog-md {
+  max-width: min(42rem, calc(100vw - 2rem));
+}
 dialog.bj-dialog.bj-dialog-wide {
   max-width: min(60rem, calc(100vw - 2rem));
 }

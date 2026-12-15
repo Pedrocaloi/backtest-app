@@ -9,6 +9,7 @@ import { LinkButton } from "@/shared/ui/link-button";
 import { Dialog } from "@/components/ui/dialog";
 import { InfoTip } from "@/components/ui/info-tip";
 import { signOf } from "@/shared/lib/format";
+import { useFailure } from "@/shared/ui/failure-dialog";
 import type { Outcome } from "@/modules/trades/domain/trade-math";
 import type { Direction } from "@/modules/trades/domain/types";
 
@@ -177,6 +178,7 @@ export function ConfirmDialog({
   onCancel,
   children,
   confirmDisabled,
+  failureAction,
 }: {
   open: boolean;
   title: string;
@@ -187,31 +189,46 @@ export function ConfirmDialog({
   onCancel: () => void;
   children?: React.ReactNode;
   confirmDisabled?: boolean;
+  /** What the confirm button does, as a gerund phrase for the failure dialog ("deleting the trade"). */
+  failureAction?: string;
 }) {
   const [busy, setBusy] = React.useState(false);
+  const busyRef = React.useRef(false);
+  const { report } = useFailure();
+  // While the action runs nothing dismisses the dialog (X, Esc, backdrop, Cancel): it cannot be abandoned half way.
+  // Cancel is the safe default (data-autofocus): focus starts there, so Enter never confirms a destructive action by accident.
   return (
     <Dialog
       open={open}
       onClose={onCancel}
+      role="alertdialog"
       title={title}
+      dismissible={!busy}
       footer={
         <>
-          <Button variant="outline" onClick={onCancel}>
+          <Button variant="outline" onClick={onCancel} disabled={busy} data-autofocus>
             Cancel
           </Button>
           <Button
             variant={destructive ? "destructive" : "default"}
             disabled={busy || confirmDisabled}
+            aria-busy={busy || undefined}
             onClick={async () => {
+              if (busyRef.current) return;
+              busyRef.current = true;
               setBusy(true);
               try {
                 await onConfirm();
+              } catch (error) {
+                // The dialog stays open so the user can retry or cancel.
+                report(error, failureAction ?? confirmLabel.toLowerCase());
               } finally {
+                busyRef.current = false;
                 setBusy(false);
               }
             }}
           >
-            {confirmLabel}
+            {busy ? "Working..." : confirmLabel}
           </Button>
         </>
       }

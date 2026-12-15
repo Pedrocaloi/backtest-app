@@ -142,10 +142,10 @@ export function FilterBar({
           <option value="loss">Losses</option>
           <option value="breakeven">Breakevens</option>
         </Select>
-        <Select aria-label="Followed plan" className="w-36" value={filters.followedPlan} onChange={(e) => patch({ followedPlan: e.target.value as AnalyticsFilters["followedPlan"] })}>
-          <option value="all">Plan: any</option>
-          <option value="yes">Followed plan</option>
-          <option value="no">Broke plan</option>
+        <Select aria-label="Rules (self-assessed)" className="w-56" value={filters.followedPlan} onChange={(e) => patch({ followedPlan: e.target.value as AnalyticsFilters["followedPlan"] })}>
+          <option value="all">Rules (self-assessed): any</option>
+          <option value="yes">Rules: followed</option>
+          <option value="no">Rules: broken</option>
         </Select>
         <MultiSelect className="w-36" label="Tags" options={asOptions(tags)} value={filters.tags} onChange={(v) => patch({ tags: v })} />
         {isFiltered(filters) && (

@@ -1,5 +1,6 @@
 import { mean, ratio, sum } from "@/shared/lib/stats";
 import { optionLabel } from "@/modules/trades/domain/constants";
+import { DISCIPLINE_CATEGORIES, DISCIPLINE_LABELS, disciplineCategory, type DisciplineCategory } from "@/modules/trades/domain/plan";
 import { isCrossTraded } from "@/modules/trades/domain/trade-math";
 import { rOf, type AnalyzedTrade } from "./analyzed";
 
@@ -32,6 +33,7 @@ export type Dimension =
   | "exitReason"
   | "mistakes"
   | "followedPlan"
+  | "discipline"
   | "confidence"
   | "newsEvent"
   | "newsType"
@@ -192,11 +194,20 @@ export const DIMENSIONS: DimensionDef[] = [
   { id: "mistakes", label: "Mistakes", multi: true, keys: (r) => r.trade.mistakes, labelFor: lbl("mistakes") },
   {
     id: "followedPlan",
-    label: "Followed plan",
+    label: "Followed my rules (self-assessed)",
     multi: false,
     keys: single((r) => (r.trade.followedPlan ? "yes" : "no")),
-    labelFor: (k) => (k === "yes" ? "Followed plan" : "Broke plan"),
+    labelFor: (k) => (k === "yes" ? "Followed my rules" : "Broke my rules"),
     order: orderBy(["yes", "no"]),
+  },
+  {
+    id: "discipline",
+    label: "Discipline",
+    multi: false,
+    // Exactly one category per trade, checked in priority order (see disciplineCategory).
+    keys: (r) => [disciplineCategory(r.trade)],
+    labelFor: (k) => DISCIPLINE_LABELS[k as DisciplineCategory] ?? k,
+    order: orderBy(DISCIPLINE_CATEGORIES),
   },
   {
     id: "confidence",

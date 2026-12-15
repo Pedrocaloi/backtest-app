@@ -34,6 +34,7 @@ export async function exportBackupJson(): Promise<string> {
       tradeId: a.tradeId,
       mimeType: a.mimeType,
       caption: a.caption,
+      ...(a.stage ? { stage: a.stage } : {}),
       createdAt: a.createdAt,
       dataBase64: bytesToBase64(new Uint8Array(await a.blob.arrayBuffer())),
     });
@@ -51,6 +52,7 @@ function toAttachment(a: AttachmentExport): Attachment {
     blob: new Blob([bytes.buffer as ArrayBuffer], { type: a.mimeType }),
     mimeType: a.mimeType,
     caption: a.caption,
+    ...(a.stage ? { stage: a.stage } : {}),
     createdAt: a.createdAt ?? nowIso(),
   };
 }

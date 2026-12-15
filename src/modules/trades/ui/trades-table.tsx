@@ -9,7 +9,8 @@ import { ConfirmDialog, DirectionLabel, EmptyState, OutcomeBadge, Signed } from 
 import { LinkButton } from "@/shared/ui/link-button";
 import { formatCurrency, formatDuration, formatPercent, formatPrice, formatR } from "@/shared/lib/format";
 import { annotateEquity } from "@/modules/analytics/domain/analyzed";
-import { sessionKind, type BacktestSession } from "@/modules/sessions/domain/types";
+import { logTradeHref, sessionKind, type BacktestSession } from "@/modules/sessions/domain/types";
+import { DISCIPLINE_LABELS, disciplineCategory } from "../domain/plan";
 import { computeTradeMetrics, type TradeMetrics } from "../domain/trade-math";
 import type { Trade } from "../domain/types";
 import { deleteTrades } from "../infrastructure/trades.repo";
@@ -62,7 +63,8 @@ const COLUMNS: Column[] = [
   { id: "duration", label: "Duration", align: "right", defaultOn: false, sortValue: (r) => r.m.durationMinutes, render: (r) => formatDuration(r.m.durationMinutes) },
   { id: "mae", label: "MAE R", align: "right", defaultOn: false, sortValue: (r) => r.m.maeR, render: (r) => (r.m.maeR === null ? "—" : formatR(r.m.maeR, { sign: false })) },
   { id: "mfe", label: "MFE R", align: "right", defaultOn: false, sortValue: (r) => r.m.mfeR, render: (r) => (r.m.mfeR === null ? "—" : formatR(r.m.mfeR, { sign: false })) },
-  { id: "plan", label: "Plan", defaultOn: false, sortValue: (r) => (r.trade.followedPlan ? 1 : 0), render: (r) => (r.trade.followedPlan ? "Followed" : "Broke") },
+  { id: "plan", label: "Rules (self-assessed)", defaultOn: false, sortValue: (r) => (r.trade.followedPlan ? 1 : 0), render: (r) => (r.trade.followedPlan ? "Followed" : "Broke") },
+  { id: "logging", label: "Discipline", defaultOn: false, sortValue: (r) => DISCIPLINE_LABELS[disciplineCategory(r.trade)], render: (r) => (r.m.isClosed ? DISCIPLINE_LABELS[disciplineCategory(r.trade)] : r.trade.plan ? "Live-logged (open)" : "Not live-logged") },
   { id: "msession", label: "Market session", defaultOn: false, sortValue: (r) => r.trade.marketSession, render: (r) => r.trade.marketSession },
 ];
 
@@ -110,7 +112,7 @@ export function TradesTable({ session, trades }: { session: BacktestSession; tra
       <EmptyState
         title="No trades in this session"
         description="Log your first trade to start building statistics. Screenshots, MAE/MFE and context tags are all optional."
-        actions={<LinkButton href={`/sessions/${session.id}/trades/new`}>Log a trade</LinkButton>}
+        actions={<LinkButton href={logTradeHref(session)}>Log a trade</LinkButton>}
       />
     );
   }

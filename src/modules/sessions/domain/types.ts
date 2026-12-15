@@ -38,6 +38,9 @@ export interface ForwardInfo {
   endedOn?: string;
 }
 
+/** "quick" = the compact live-logging card, "full" = the complete trade form. */
+export type LogMode = "quick" | "full";
+
 export interface BacktestSession {
   id: string;
   name: string;
@@ -70,6 +73,8 @@ export interface BacktestSession {
   kind?: SessionKind;
   /** Only meaningful when kind === "forward". */
   forward?: ForwardInfo;
+  /** Which form "Log trade" opens. Absent: forward sessions use "quick", backtests "full". Read it through `effectiveLogMode`. */
+  defaultLogMode?: LogMode;
   createdAt: string;
   updatedAt: string;
 }
@@ -131,6 +136,18 @@ export function sessionKind(session: Pick<BacktestSession, "kind"> | undefined |
 
 export function isForwardSession(session: Pick<BacktestSession, "kind"> | undefined | null): boolean {
   return sessionKind(session) === "forward";
+}
+
+/** Which form "Log trade" opens for a session: the stored choice, otherwise quick for forward tests and full for backtests. */
+export function effectiveLogMode(session: Pick<BacktestSession, "kind" | "defaultLogMode"> | undefined | null): LogMode {
+  if (session?.defaultLogMode === "quick" || session?.defaultLogMode === "full") return session.defaultLogMode;
+  return sessionKind(session) === "forward" ? "quick" : "full";
+}
+
+/** Route of the "Log trade" form for a session, in the session's default mode. */
+export function logTradeHref(session: Pick<BacktestSession, "id" | "kind" | "defaultLogMode"> | undefined | null, sessionId?: string): string {
+  const id = session?.id ?? sessionId ?? "";
+  return `/sessions/${id}/trades/new${effectiveLogMode(session) === "quick" ? "?mode=quick" : ""}`;
 }
 
 /** "Forward test · Sim / paper" or "Backtest". */

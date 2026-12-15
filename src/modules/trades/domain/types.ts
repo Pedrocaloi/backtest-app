@@ -3,6 +3,8 @@ import type { MarketSessionId } from "./market-time";
 export type Direction = "long" | "short";
 
 export type ExitReason =
+  /** Live-logged trades only: the main reason is not chosen yet. Never counts as an early exit. */
+  | "unset"
   | "target"
   | "stop"
   | "breakeven-stop"
@@ -129,9 +131,44 @@ export interface Trade {
 
   tags: string[];
   notes?: string;
+
+  /** Frozen the first time the trade is saved as open (live logging). Absent on legacy trades. */
+  plan?: TradePlan;
+  /** Append-only record of plan-field edits made after the grace window. */
+  planChanges?: PlanChange[];
+  /** True when the trade was first saved as open. Absent = not live-logged. */
+  loggedLive?: boolean;
+
   createdAt: string;
   updatedAt: string;
 }
+
+/** The four fields the frozen plan covers. */
+export type PlanField = "entryPrice" | "stopLoss" | "takeProfit" | "contracts";
+
+export interface TradePlan {
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit?: number;
+  contracts: number;
+  /** ISO UTC timestamp of the first save. */
+  loggedAt: string;
+  /** The same instant as a naive exchange-local time. */
+  loggedAtMarket: string;
+}
+
+export interface PlanChange {
+  field: PlanField;
+  from?: number;
+  to?: number;
+  /** ISO UTC. */
+  at: string;
+  /** Naive exchange-local. */
+  atMarket: string;
+}
+
+/** Which moment of the trade a screenshot shows. Absent = untagged (legacy). */
+export type AttachmentStage = "entry" | "result";
 
 export interface Attachment {
   id: string;
@@ -139,5 +176,6 @@ export interface Attachment {
   blob: Blob;
   mimeType: string;
   caption?: string;
+  stage?: AttachmentStage;
   createdAt: string;
 }

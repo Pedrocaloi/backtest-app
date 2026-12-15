@@ -6,15 +6,19 @@ import { Button } from "@/components/ui/button";
 import { FieldError, Input, Label, Select, ToggleChip } from "@/components/ui/controls";
 import { cn } from "@/lib/utils";
 import { MISTAKE_OPTIONS, optionLabel, type Option } from "../domain/constants";
+import { STAGE_CHOICES, stageChoiceOf, stageFromChoice, type StageChoice } from "../domain/screenshots";
+import type { AttachmentStage } from "../domain/types";
 
 /** Collapsible section on native <details>. */
 export function Collapsible({
+  id,
   title,
   hint,
   defaultOpen = false,
   children,
   forceOpen,
 }: {
+  id?: string;
   title: string;
   hint?: string;
   defaultOpen?: boolean;
@@ -27,7 +31,7 @@ export function Collapsible({
     if (forceOpen && ref.current) ref.current.open = true;
   }, [forceOpen]);
   return (
-    <details ref={ref} open={defaultOpen} className="group rounded-xl border border-border bg-card">
+    <details id={id} ref={ref} open={defaultOpen} className="group scroll-mt-16 rounded-xl border border-border bg-card">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-sm font-semibold [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
         {title}
@@ -45,6 +49,7 @@ export function F({
   children,
   wide,
   hint,
+  highlight,
 }: {
   label: string;
   htmlFor: string;
@@ -52,9 +57,11 @@ export function F({
   children: React.ReactNode;
   wide?: boolean;
   hint?: string;
+  /** Draws attention to the field (the close flow highlights "After I exited, price..."). */
+  highlight?: boolean;
 }) {
   return (
-    <div className={cn(wide && "col-span-2 md:col-span-3")}>
+    <div className={cn(wide && "col-span-2 md:col-span-3", highlight && "rounded-lg bg-primary/10 p-2 ring-2 ring-primary/40")}>
       <Label htmlFor={htmlFor}>{label}</Label>
       {children}
       {hint && !error && <p className="mt-1 text-[11px] text-muted-foreground">{hint}</p>}
@@ -164,6 +171,21 @@ export interface PendingImage {
   id: string;
   blob: Blob;
   caption: string;
+  /** Stage the screenshot is saved with. Absent = untagged. */
+  stage?: AttachmentStage;
+}
+
+/** Small Entry / Result / Untagged selector under a screenshot thumbnail. */
+export function StageSelect({ value, onChange, label = "Screenshot stage" }: { value: AttachmentStage | undefined; onChange: (v: AttachmentStage | undefined) => void; label?: string }) {
+  return (
+    <Select aria-label={label} className="h-7 w-32 text-xs" value={stageChoiceOf({ stage: value })} onChange={(e) => onChange(stageFromChoice(e.target.value as StageChoice))}>
+      {STAGE_CHOICES.map((c) => (
+        <option key={c.value} value={c.value}>
+          {c.label}
+        </option>
+      ))}
+    </Select>
+  );
 }
 
 export function useBlobUrl(blob: Blob | undefined): string | undefined {
@@ -201,7 +223,7 @@ export function Thumb({ blob, caption, onRemove, onOpen }: { blob: Blob; caption
 }
 
 /** Drop zone + file picker. Paste is handled by the form (global listener). */
-export function ImageDropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
+export function ImageDropZone({ onFiles, label }: { onFiles: (files: File[]) => void; label?: string }) {
   const [over, setOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   return (
@@ -222,6 +244,7 @@ export function ImageDropZone({ onFiles }: { onFiles: (files: File[]) => void })
       )}
     >
       <ImagePlus className="size-5" aria-hidden="true" />
+      {label && <span className="text-xs font-medium text-foreground">{label}</span>}
       <span>Paste a screenshot (Ctrl+V), drop images here, or</span>
       <Button type="button" variant="outline" size="sm" onClick={() => inputRef.current?.click()}>
         Choose files
@@ -232,7 +255,7 @@ export function ImageDropZone({ onFiles }: { onFiles: (files: File[]) => void })
         accept="image/*"
         multiple
         className="sr-only"
-        aria-label="Choose screenshot files"
+        aria-label={label ? `Choose files for the ${label.toLowerCase()}` : "Choose screenshot files"}
         onChange={(e) => {
           onFiles([...(e.target.files ?? [])]);
           e.target.value = "";

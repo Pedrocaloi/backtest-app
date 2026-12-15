@@ -3,7 +3,7 @@ import type { InstrumentSpec } from "@/modules/instruments/domain/instruments";
 import { sessionSchema } from "@/modules/sessions/domain/schema";
 import type { AppSettings, BacktestSession } from "@/modules/sessions/domain/types";
 import { tradeBaseSchema } from "@/modules/trades/domain/validation";
-import type { Trade } from "@/modules/trades/domain/types";
+import type { AttachmentStage, Trade } from "@/modules/trades/domain/types";
 
 export const BACKUP_APP = "backtest-journal";
 export const BACKUP_VERSION = 1;
@@ -13,6 +13,7 @@ export interface AttachmentExport {
   tradeId: string;
   mimeType: string;
   caption?: string;
+  stage?: AttachmentStage;
   dataBase64: string;
   createdAt?: string;
 }
@@ -54,6 +55,7 @@ const attachmentSchema = z.object({
   tradeId: z.string().min(1),
   mimeType: z.string(),
   caption: z.string().optional(),
+  stage: z.enum(["entry", "result"]).optional(),
   dataBase64: z.string(),
   createdAt: z.string().optional(),
 });

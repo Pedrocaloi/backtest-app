@@ -8,6 +8,7 @@ const num = z.number();
 const posNum = z.number().positive();
 
 export const exitReasonSchema = z.enum([
+  "unset",
   "target",
   "stop",
   "breakeven-stop",
@@ -24,6 +25,25 @@ export const exitLegSchema = z.object({
   contracts: z.number().int("Whole contracts only").positive("Must be at least 1"),
   time: marketTime.optional(),
   reason: exitReasonSchema.optional(),
+});
+
+export const planFieldSchema = z.enum(["entryPrice", "stopLoss", "takeProfit", "contracts"]);
+
+export const tradePlanSchema = z.object({
+  entryPrice: num,
+  stopLoss: num,
+  takeProfit: num.optional(),
+  contracts: num,
+  loggedAt: z.string(),
+  loggedAtMarket: marketTime,
+});
+
+export const planChangeSchema = z.object({
+  field: planFieldSchema,
+  from: num.optional(),
+  to: num.optional(),
+  at: z.string(),
+  atMarket: marketTime,
 });
 
 /** Structural trade schema (no cross-field rules) - used for backup import. */
@@ -107,6 +127,9 @@ export const tradeBaseSchema = z.object({
   postExit: z.enum(["reached-target", "reached-stop", "neither", "not-checked"]).optional(),
   tags: z.array(z.string()),
   notes: z.string().optional(),
+  plan: tradePlanSchema.optional(),
+  planChanges: z.array(planChangeSchema).optional(),
+  loggedLive: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

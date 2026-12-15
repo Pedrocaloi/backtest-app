@@ -92,8 +92,8 @@ const CONSISTENCY: Kpi[] = [
 ];
 
 const EXECUTION: Kpi[] = [
-  { label: "Plan adherence", hint: "Share of trades flagged as followed plan.", value: (m) => formatPercent(m.planAdherencePct) },
-  { label: "Expectancy R, followed plan", hint: "Mean R of trades where the plan was followed.", value: (m) => rr(m.followedPlan.expectancyR), note: (m) => `${m.followedPlan.n} trades · ${formatCurrency(m.followedPlan.netPnl)}` },
+  { label: "Rules followed (self-assessed)", hint: "Share of trades where you ticked \"I followed my rules\" in the Review.", value: (m) => formatPercent(m.planAdherencePct) },
+  { label: "Expectancy R, rules followed", hint: "Mean R of trades where you ticked \"I followed my rules\" (self-assessed).", value: (m) => rr(m.followedPlan.expectancyR), note: (m) => `${m.followedPlan.n} trades · ${formatCurrency(m.followedPlan.netPnl)}` },
   { label: "Expectancy R, broke plan", hint: "Mean R of trades where the plan was broken.", value: (m) => rr(m.brokePlan.expectancyR), note: (m) => `${m.brokePlan.n} trades · ${formatCurrency(m.brokePlan.netPnl)}` },
   { label: "Exit efficiency", hint: "Average of (points captured / MFE points) over winning trades with MFE. 100% means every winner exited at its best price.", value: (m) => formatPercent(m.avgExitEfficiency, 0) },
   { label: "Heat taken by winners", hint: "Average MAE in R of winning trades: how far winners went against you first.", value: (m) => formatR(m.avgMaeRWinners, { sign: false }) },

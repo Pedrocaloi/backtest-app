@@ -41,6 +41,7 @@ export const ENTRY_TYPE_OPTIONS = opts<EntryType>([
 ]);
 
 export const EXIT_REASON_OPTIONS = opts<ExitReason>([
+  ["unset", "Not set"],
   ["target", "Target"],
   ["stop", "Stop"],
   ["breakeven-stop", "Breakeven stop"],
@@ -51,6 +52,9 @@ export const EXIT_REASON_OPTIONS = opts<ExitReason>([
   ["end-of-session", "End of session"],
   ["invalidation", "Invalidation"],
 ]);
+
+/** What a trade without a plan can pick: "Not set" only exists for live-logged trades. */
+export const EXIT_REASON_CHOICES = EXIT_REASON_OPTIONS.filter((o) => o.value !== "unset");
 
 export const SETUP_GRADE_OPTIONS = opts<SetupGrade>([
   ["A+", "A+"],

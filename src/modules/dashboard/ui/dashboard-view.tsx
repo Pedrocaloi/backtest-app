@@ -18,6 +18,7 @@ import { LoadDemoButton } from "@/modules/data-transfer/ui/demo-actions";
 import { SESSION_STATUS_LABELS, crossPairLabel, sessionKind } from "@/modules/sessions/domain/types";
 import { SessionKindBadge, statusTone } from "@/modules/sessions/ui/sessions-list";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
+import { OpenTradesPanel } from "@/modules/trades/ui/open-trades-panel";
 import { formatMarketTimeDisplay } from "@/modules/trades/ui/trade-detail";
 
 export function DashboardView() {
@@ -81,12 +82,15 @@ export function DashboardView() {
   }
 
   const hasClosed = metrics.n > 0;
+  // Open trades follow the session type toggle, like every other number on this page.
+  const sessionIds = new Set(data.sessions.map((s) => s.id));
+  const tradesInView = allTrades.filter((t) => sessionIds.has(t.sessionId));
 
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Dashboard"
-        description={`${data.sessions.length} sessions, ${allTrades.filter((t) => data.sessions.some((s) => s.id === t.sessionId)).length} trades, ${metrics.n} closed.`}
+        description={`${data.sessions.length} sessions, ${tradesInView.length} trades, ${metrics.n} closed.`}
         actions={
           <LinkButton href="/sessions/new" variant="outline">
             <Plus data-icon="inline-start" />
@@ -103,6 +107,7 @@ export function DashboardView() {
           </p>
         )}
       </div>
+      <OpenTradesPanel trades={tradesInView} sessions={data.sessions} showSession />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatTile size="lg" label="Net P&L" value={hasClosed ? <Signed value={metrics.netPnl} format={(v) => formatCurrency(v)} /> : "—"} note={hasClosed ? `Return ${formatPercent(metrics.returnPct, 1, true)}` : undefined} />
         <StatTile size="lg" label="Win rate" value={hasClosed ? formatPercent(metrics.winRate) : "—"} note={hasClosed ? `${metrics.wins}W / ${metrics.losses}L / ${metrics.breakevens}BE` : undefined} />

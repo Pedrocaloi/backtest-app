@@ -59,6 +59,7 @@ export const sessionSchema = z
     isDemo: z.boolean().optional(),
     kind: z.enum(["backtest", "forward"]).optional(),
     forward: forwardInfoSchema.optional(),
+    defaultLogMode: z.enum(["quick", "full"]).optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
   })

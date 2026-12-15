@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/controls";
 import { cn } from "@/lib/utils";
+import { logTradeHref } from "@/modules/sessions/domain/types";
 import { useSessions } from "@/modules/sessions/infrastructure/sessions.repo";
 import { LinkButton } from "./link-button";
 
@@ -46,7 +47,7 @@ function ThemeToggle() {
   );
 }
 
-/** "Log trade": goes straight to the form inside a session, otherwise asks which session. */
+/** "Log trade": goes straight to the form inside a session, otherwise asks which session. Opens the session's default form (quick or full). */
 function LogTradeButton() {
   const pathname = usePathname();
   const router = useRouter();
@@ -59,12 +60,13 @@ function LogTradeButton() {
 
   function go(id: string) {
     setOpen(false);
-    router.push(`/sessions/${id}/trades/new`);
+    router.push(logTradeHref((sessions ?? []).find((s) => s.id === id), id));
   }
 
   return (
     <>
       <Button
+        disabled={currentId !== null && sessions === undefined}
         onClick={() => {
           if (currentId) go(currentId);
           else {

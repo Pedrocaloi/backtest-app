@@ -13,7 +13,7 @@ import { NoTradesState } from "@/modules/data-transfer/ui/demo-actions";
 import { formatCurrency, formatR } from "@/shared/lib/format";
 import { DirectionLabel, OutcomeBadge, PageSkeleton, Signed } from "@/shared/ui/primitives";
 import { optionLabel } from "@/modules/trades/domain/constants";
-import { getFirstAttachment } from "@/modules/trades/infrastructure/trades.repo";
+import { getCoverAttachment } from "@/modules/trades/infrastructure/trades.repo";
 import { TradeLadder } from "@/modules/trades/ui/trade-ladder";
 import { contractLabel } from "@/modules/trades/ui/trades-table";
 
@@ -43,14 +43,14 @@ function useNearViewport(ref: React.RefObject<Element | null>): boolean {
   return seen;
 }
 
-/** Object URL of the first screenshot, created when the card is near the viewport and revoked on unmount. */
-function useFirstScreenshotUrl(tradeId: string, enabled: boolean): { url: string | undefined; checked: boolean } {
+/** Object URL of the card screenshot (the result one when it exists, else the first), created when the card is near the viewport and revoked on unmount. */
+function useCoverScreenshotUrl(tradeId: string, enabled: boolean): { url: string | undefined; checked: boolean } {
   const [state, setState] = React.useState<{ url: string | undefined; checked: boolean }>({ url: undefined, checked: false });
   React.useEffect(() => {
     if (!enabled) return;
     let alive = true;
     let created: string | undefined;
-    void getFirstAttachment(tradeId).then((att) => {
+    void getCoverAttachment(tradeId).then((att) => {
       if (!alive) return;
       if (att) created = URL.createObjectURL(att.blob);
       setState({ url: created, checked: true });
@@ -67,7 +67,7 @@ function GalleryCard({ row }: { row: AnalyzedTrade }) {
   const { trade, m } = row;
   const ref = React.useRef<HTMLAnchorElement>(null);
   const near = useNearViewport(ref);
-  const { url, checked } = useFirstScreenshotUrl(trade.id, near);
+  const { url, checked } = useCoverScreenshotUrl(trade.id, near);
   const title = "#" + trade.tradeNumber + " · " + contractLabel(trade);
 
   return (

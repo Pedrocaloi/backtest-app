@@ -13,9 +13,9 @@ import {
   SETUP_GRADE_OPTIONS,
   type Option,
 } from "@/modules/trades/domain/constants";
-import { classifyMarketSession, isValidMarketTime } from "@/modules/trades/domain/market-time";
+import { classifyMarketSession, isValidMarketTime, marketTimeToIso } from "@/modules/trades/domain/market-time";
 import { lastLegTime as lastLegTimeOf } from "@/modules/trades/domain/trade-math";
-import type { ExitReason, Trade } from "@/modules/trades/domain/types";
+import type { ExitReason, Trade, TradePlan } from "@/modules/trades/domain/types";
 import { validateTrade } from "@/modules/trades/domain/validation";
 
 export const CSV_COLUMNS = [
@@ -54,7 +54,15 @@ export const CSV_COLUMNS = [
   "plannedEntryPrice",
 ] as const;
 
+/**
+ * Optional live-logging columns. They are written only when at least one exported trade has a plan (so files of
+ * legacy data keep their exact shape) and read whenever the header has them. `loggedAt` is naive exchange-local.
+ * Plan changes are not part of the CSV, only of the JSON backup.
+ */
+export const PLAN_CSV_COLUMNS = ["loggedLive", "plannedStop", "plannedTarget", "plannedContracts", "loggedAt"] as const;
+
 export type CsvColumn = (typeof CSV_COLUMNS)[number];
+type PlanCsvColumn = (typeof PLAN_CSV_COLUMNS)[number];
 const REQUIRED: CsvColumn[] = ["symbol", "direction", "entryTime", "entryPrice", "contracts", "stopLoss"];
 
 export const LIST_SEPARATOR = "|";
@@ -66,11 +74,18 @@ function csvEscape(v: unknown): string {
 
 /** Serialize trades (one exit leg per row: weighted average exit price). */
 export function tradesToCsv(trades: readonly Trade[]): string {
+  const withPlan = trades.some((t) => t.plan !== undefined || t.loggedLive !== undefined);
+  const columns: readonly (CsvColumn | PlanCsvColumn)[] = withPlan ? [...CSV_COLUMNS, ...PLAN_CSV_COLUMNS] : CSV_COLUMNS;
   const rows = trades.map((t) => {
     const qty = t.exits.reduce((s, e) => s + e.contracts, 0);
     const avgExit = qty > 0 ? t.exits.reduce((s, e) => s + e.price * e.contracts, 0) / qty : undefined;
     const decimals = 8;
-    const rec: Record<CsvColumn, unknown> = {
+    const rec: Record<CsvColumn | PlanCsvColumn, unknown> = {
+      loggedLive: t.loggedLive === undefined ? "" : t.loggedLive,
+      plannedStop: t.plan?.stopLoss,
+      plannedTarget: t.plan?.takeProfit,
+      plannedContracts: t.plan?.contracts,
+      loggedAt: t.plan?.loggedAtMarket,
       symbol: t.symbol,
       chartSymbol: t.chartSymbol && t.chartSymbol !== t.symbol ? t.chartSymbol : "",
       direction: t.direction,
@@ -105,9 +120,9 @@ export function tradesToCsv(trades: readonly Trade[]): string {
       notes: t.notes,
       plannedEntryPrice: t.plannedEntryPrice,
     };
-    return CSV_COLUMNS.map((c) => csvEscape(rec[c]));
+    return columns.map((c) => csvEscape(rec[c]));
   });
-  return Papa.unparse({ fields: [...CSV_COLUMNS], data: rows }, { newline: "\n" });
+  return Papa.unparse({ fields: [...columns], data: rows }, { newline: "\n" });
 }
 
 export function csvTemplate(): string {
@@ -268,6 +283,12 @@ export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportRe
     const commission = parseNum(rec.commission, "commission", errs);
     const slippageTicks = parseNum(rec.slippageTicks, "slippageTicks", errs);
     const plannedEntryPrice = parseNum(rec.plannedEntryPrice, "plannedEntryPrice", errs);
+    const plannedStop = parseNum(rec.plannedStop, "plannedStop", errs);
+    const plannedTarget = parseNum(rec.plannedTarget, "plannedTarget", errs);
+    const plannedContracts = parseNum(rec.plannedContracts, "plannedContracts", errs);
+    const loggedAtRaw = rec.loggedAt?.trim() ? normalizeTime(rec.loggedAt) : undefined;
+    if (loggedAtRaw && !isValidMarketTime(loggedAtRaw)) errs.push(`loggedAt "${rec.loggedAt}" must look like 2025-03-11T09:47`);
+    const loggedLiveFlag = parseBool(rec.loggedLive, false);
     const confidenceNum = parseNum(rec.confidence, "confidence", errs);
     if (entryPrice === undefined && !errs.some((e) => e.startsWith("entryPrice"))) errs.push("entryPrice is required");
     if (contracts === undefined && !errs.some((e) => e.startsWith("contracts"))) errs.push("contracts is required");
@@ -287,18 +308,33 @@ export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportRe
       errs.push("confidence must be an integer from 1 to 5");
     }
 
-    let exitReason: ExitReason | undefined = parseEnum(rec.exitReason, "exitReason", EXIT_REASON_OPTIONS, errs);
-    if (!exitReason) {
-      if (exitPrice !== undefined && stopLoss !== undefined && Math.abs(exitPrice - stopLoss) < 1e-9) exitReason = "stop";
-      else if (exitPrice !== undefined && takeProfit !== undefined && Math.abs(exitPrice - takeProfit) < 1e-9) exitReason = "target";
-      else exitReason = "manual";
-    }
+    const parsedExitReason: ExitReason | undefined = parseEnum(rec.exitReason, "exitReason", EXIT_REASON_OPTIONS, errs);
 
     if (errs.length > 0 || !spec || !direction || entryPrice === undefined || contracts === undefined || stopLoss === undefined) {
       result.errors.push({ row: idx + 1, messages: errs.length ? errs : ["row is incomplete"] });
       return;
     }
 
+    // A plan is rebuilt only from a live-logged row that carries its planned columns; the planned entry is the entry price.
+    const loggedAtIso = loggedAtRaw && isValidMarketTime(loggedAtRaw) ? marketTimeToIso(loggedAtRaw) : null;
+    const plan: TradePlan | undefined =
+      loggedLiveFlag && plannedStop !== undefined && plannedContracts !== undefined && loggedAtRaw && loggedAtIso
+        ? {
+            entryPrice,
+            stopLoss: plannedStop,
+            ...(plannedTarget !== undefined ? { takeProfit: plannedTarget } : {}),
+            contracts: plannedContracts,
+            loggedAt: loggedAtIso,
+            loggedAtMarket: loggedAtRaw,
+          }
+        : undefined;
+    // "unset" is only meaningful on an open trade that carries a plan; everywhere else it falls back to the usual default.
+    let exitReason: ExitReason;
+    if (plan && exitPrice === undefined && (parsedExitReason === undefined || parsedExitReason === "unset")) exitReason = "unset";
+    else if (parsedExitReason !== undefined && parsedExitReason !== "unset") exitReason = parsedExitReason;
+    else if (exitPrice !== undefined && Math.abs(exitPrice - stopLoss) < 1e-9) exitReason = "stop";
+    else if (exitPrice !== undefined && takeProfit !== undefined && Math.abs(exitPrice - takeProfit) < 1e-9) exitReason = "target";
+    else exitReason = "manual";
     const exits = exitPrice === undefined ? [] : [{ price: exitPrice, contracts, time: exitTimeRaw, reason: exitReason }];
     const trade: Trade = {
       id: ctx.newId(),
@@ -350,6 +386,7 @@ export function parseTradesCsv(text: string, ctx: CsvImportContext): CsvImportRe
       exitReason,
       tags: parseList(rec.tags),
       notes: rec.notes?.trim() || undefined,
+      ...(plan ? { plan, loggedLive: true } : {}),
       createdAt: ctx.nowIso,
       updatedAt: ctx.nowIso,
     };

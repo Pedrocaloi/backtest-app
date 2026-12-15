@@ -3,9 +3,11 @@
 import * as React from "react";
 import { NoTradesState } from "@/modules/data-transfer/ui/demo-actions";
 import { PageSkeleton } from "@/shared/ui/primitives";
+import { computeDiscipline } from "../domain/discipline";
 import { applyFilters, type AnalyticsFilters } from "../domain/filters";
 import { computeMetrics } from "../domain/metrics";
 import { BreakdownExplorer, LongShortTable, MistakesTable } from "./breakdown-explorer";
+import { DisciplineKpis } from "./discipline-section";
 import { FilterBar } from "./filter-bar";
 import { KpiGrid } from "./kpi-grid";
 import { MonteCarloPanel, OptimizerPanel, PropSimPanel } from "./simulation-panels";
@@ -23,15 +25,16 @@ export function Section({ id, title, description, children }: { id: string; titl
   );
 }
 
-const NAV = [
+const NAV: readonly (readonly [string, string])[] = [
   ["kpis", "KPIs"],
+  ["discipline", "Discipline"],
   ["breakdown", "Breakdowns"],
   ["mistakes", "Mistakes"],
   ["sides", "Long vs short"],
   ["monte-carlo", "Monte Carlo"],
   ["optimizer", "Stop / target"],
   ["prop", "Prop evaluation"],
-] as const;
+];
 
 /** Whole analytics experience. `scopeSessionId` limits it to one session (session detail tab). */
 export function AnalyticsView({
@@ -48,6 +51,7 @@ export function AnalyticsView({
   const filtered = React.useMemo(() => applyFilters(data.analyzed, effective), [data.analyzed, effective]);
   const startingBalance = resolveStartingBalance(effective, data.sessions, data.settings);
   const metrics = React.useMemo(() => computeMetrics(filtered, { startingBalance }), [filtered, startingBalance]);
+  const discipline = React.useMemo(() => computeDiscipline(filtered), [filtered]);
   const propRules = React.useMemo(() => {
     const ids = effective.sessionIds.length ? effective.sessionIds : data.sessions.map((s) => s.id);
     return data.sessions.find((s) => ids.includes(s.id) && s.propRules)?.propRules;
@@ -60,7 +64,7 @@ export function AnalyticsView({
     <div className="flex flex-col gap-4">
       <FilterBar filters={filters} onChange={onChange} sessions={data.sessions} rows={data.analyzed} matched={filtered.length} lockSession={!!scopeSessionId} />
       <nav aria-label="Sections" className="flex flex-wrap gap-1.5">
-        {NAV.map(([id, label]) => (
+        {NAV.filter(([id]) => id !== "discipline" || discipline.liveLogged > 0).map(([id, label]) => (
           <a key={id} href={`#${id}`} className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
             {label}
           </a>
@@ -73,6 +77,11 @@ export function AnalyticsView({
           <Section id="kpis" title="Key metrics" description="Hover the info icon on any tile for its formula. Statistics use closed trades only; R includes costs.">
             <KpiGrid metrics={metrics} />
           </Section>
+          {discipline.liveLogged > 0 && (
+            <Section id="discipline" title="Discipline" description="Does the live-logging habit hold? Measured over the live-logged closed trades in the current filter, against the plan frozen when each trade was first saved as open.">
+              <DisciplineKpis stats={discipline} />
+            </Section>
+          )}
           <Section id="breakdown" title="Breakdown explorer" description="Slice results by any context field to find where the edge lives, and where it does not.">
             <BreakdownExplorer rows={filtered} />
           </Section>

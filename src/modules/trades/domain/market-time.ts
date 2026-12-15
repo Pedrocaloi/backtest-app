@@ -153,6 +153,33 @@ export function joinMarketTime(date: string, time: string): string {
 /** The exchange timezone every market time is expressed in. */
 export const EXCHANGE_TIMEZONE = "America/New_York";
 
+/**
+ * The naive exchange-local time of an ISO UTC instant. Pure: the instant is an argument.
+ * Returns the input unchanged when it is not a parseable instant.
+ */
+export function isoToMarketTime(iso: string): string {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? marketTimeNow(new Date(ms)) : iso;
+}
+
+/**
+ * The ISO UTC instant of a naive exchange-local time. The naive string is never parsed with `new Date(str)`:
+ * its components go through Date.UTC and each candidate offset is verified by formatting the instant back.
+ * DST rules (deterministic):
+ * - ambiguous time (repeated hour of the autumn change): the FIRST occurrence wins, i.e. EDT (UTC-4);
+ * - nonexistent time (skipped hour of the spring change): shifted forward by the gap, e.g. 02:30 becomes 03:30 EDT.
+ * Null on bad input.
+ */
+export function marketTimeToIso(value: string): string | null {
+  const wanted = marketTimeToMs(value);
+  if (wanted === null) return null;
+  const edt = wanted + 4 * 3_600_000;
+  if (marketTimeToMs(marketTimeNow(new Date(edt))) === wanted) return new Date(edt).toISOString();
+  // Otherwise EST (winter), or the spring gap, where reading the time as EST lands one hour later on the wall clock
+  // (02:30 EST = 03:30 EDT).
+  return new Date(wanted + 5 * 3_600_000).toISOString();
+}
+
 /** `now` as a naive exchange-local market time ("YYYY-MM-DDTHH:mm", America/New_York). */
 export function marketTimeNow(now: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {

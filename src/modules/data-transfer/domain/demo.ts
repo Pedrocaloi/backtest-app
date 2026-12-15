@@ -1,7 +1,8 @@
 import { PRESET_BY_SYMBOL, chartSnapshotOf, roundToTick } from "@/modules/instruments/domain/instruments";
 import { PROP_TEMPLATES, type BacktestSession } from "@/modules/sessions/domain/types";
 import { MISTAKE_OPTIONS, KEY_LEVEL_OPTIONS, ORDER_FLOW_SIGNAL_OPTIONS } from "@/modules/trades/domain/constants";
-import { addDays, addMinutes, classifyMarketSession, weekdayOfDate } from "@/modules/trades/domain/market-time";
+import { addDays, addMinutes, classifyMarketSession, datePart, isoToMarketTime, marketTimeToIso, minutesBetween, weekdayOfDate } from "@/modules/trades/domain/market-time";
+import { planFromTrade } from "@/modules/trades/domain/plan";
 import { computeTradeMetrics, suggestPositionSize } from "@/modules/trades/domain/trade-math";
 import type {
   DayType,
@@ -13,6 +14,7 @@ import type {
   MarketCondition,
   NewsType,
   OpenType,
+  PlanChange,
   PostExit,
   SetupGrade,
   Trade,
@@ -618,6 +620,190 @@ function generateForwardTrades(seed: number, days: string[], session: BacktestSe
   return applyForwardFills(mulberry32(seed + 404), makeTrades(rng, mulberry32(seed + 505), MGC_FORWARD, buildDays(rng, MGC_FORWARD, days), nowIso, session.checklist, session.timeframes));
 }
 
+/* -------------------------------------------------------------------------- */
+/* Live-logging discipline of the forward demo                                  */
+/* -------------------------------------------------------------------------- */
+
+/** Share of forward demo trades that are discretionary ("manual") early exits. */
+const EARLY_EXIT_SHARE = 0.2;
+/** Share of forward demo trades logged late (10-40 minutes after the entry). */
+const LATE_LOG_SHARE = 0.15;
+/** Share of forward demo trades whose stop was widened after logging. */
+const STOP_WIDENED_SHARE = 0.15;
+/** What price did after each early exit, cycled: mostly the target (the exit cost R), with a few other answers. */
+const EARLY_EXIT_POST_EXIT: PostExit[] = ["reached-target", "reached-target", "reached-stop", "reached-target", "neither", "reached-target", "reached-target", "not-checked"];
+/** An early exit closes small: its R is within this distance of zero (a scratch, a small loss or a small gain). */
+const EARLY_EXIT_MAX_ABS_R = 1;
+/** A trade is a "loser" for tag assignment when it lost at least this much R. */
+const LOSER_R = -0.5;
+/** Share of the late logs that go to losing trades (the rest to anything else). */
+const LATE_LOG_LOSER_SHARE = 0.8;
+
+/** True when every exit leg sits strictly between the stop and the target. */
+function exitsBetweenStopAndTarget(t: Trade): boolean {
+  if (t.takeProfit === undefined || t.exits.length === 0) return false;
+  const dir = t.direction === "long" ? 1 : -1;
+  return t.exits.every((e) => dir * (e.price - t.stopLoss) > 1e-9 && dir * (t.takeProfit! - e.price) > 1e-9);
+}
+
+/** `k` items drawn without replacement: from `preferred` first, then from `fallback` when it is too small. */
+function sampleFrom<T extends { id: string }>(rng: Rng, preferred: readonly T[], fallback: readonly T[], k: number): T[] {
+  const first = sample(rng, preferred, k);
+  if (first.length >= k) return first;
+  const taken = new Set(first.map((t) => t.id));
+  return [...first, ...sample(rng, fallback.filter((t) => !taken.has(t.id)), k - first.length)];
+}
+
+/**
+ * Gives every forward demo trade a plan, a log time and, for some, a stop change or an early exit.
+ * It runs after the trades are chosen and has its own RNG, so no price, size, exit or P&L / R changes:
+ * only labels (main exit reason, post-exit answer), plans and plan changes are added. The labels follow the lesson
+ * the demo should teach: widening a stop, exiting by hand and logging late go with bad outcomes, so the trades that
+ * kept the plan out-earn the ones that did not.
+ */
+function applyForwardDiscipline(rng: Rng, trades: Trade[], session: BacktestSession): Trade[] {
+  const rOf = new Map(trades.map((t) => [t.id, computeTradeMetrics(t, session).rMultiple ?? 0]));
+  const isLoser = (t: Trade) => (rOf.get(t.id) ?? 0) <= LOSER_R;
+  const count = (share: number) => Math.round(trades.length * share);
+
+  // Early exits: the trades already closed by hand, topped up with small exits between the stop and the target.
+  const manualAlready = trades.filter((t) => t.exitReason === "manual");
+  const need = Math.max(0, count(EARLY_EXIT_SHARE) - manualAlready.length);
+  const eligible = trades.filter(
+    (t) =>
+      t.exitReason !== "manual" &&
+      t.exitReason !== "trailing-stop" &&
+      exitsBetweenStopAndTarget(t) &&
+      Math.abs(rOf.get(t.id) ?? 0) <= EARLY_EXIT_MAX_ABS_R,
+  );
+  // Breakeven exits are the last pick: they are what the "stop tightened" demo numbers are made of.
+  const retag = new Set(sampleFrom(rng, eligible.filter((t) => t.exitReason !== "breakeven-stop"), eligible, need).map((t) => t.id));
+  const earlyIds = new Set([...manualAlready.map((t) => t.id), ...retag]);
+  let earlyIndex = 0;
+  const tagged = trades.map((t) => {
+    if (!earlyIds.has(t.id)) return t;
+    const postExit = EARLY_EXIT_POST_EXIT[earlyIndex++ % EARLY_EXIT_POST_EXIT.length];
+    if (!retag.has(t.id)) return { ...t, postExit };
+    const exits = t.exits.map((leg, i) => (i === t.exits.length - 1 ? { ...leg, reason: "manual" as ExitReason } : leg));
+    return { ...t, exits, exitReason: "manual" as ExitReason, postExit };
+  });
+
+  // Exact shares, drawn without replacement, so a small sample still shows each behaviour.
+  const open = tagged.filter((t) => !earlyIds.has(t.id));
+  const widenedPick = sampleFrom(rng, open.filter(isLoser), open, count(STOP_WIDENED_SHARE));
+  const widenedIds = new Set(widenedPick.map((t) => t.id));
+  const lateRest = open.filter((t) => !widenedIds.has(t.id));
+  const lateCount = count(LATE_LOG_SHARE);
+  const lateLosers = Math.min(lateCount, Math.ceil(lateCount * LATE_LOG_LOSER_SHARE));
+  const latePick = sampleFrom(rng, lateRest.filter(isLoser), lateRest, lateLosers);
+  const lateTaken = new Set(latePick.map((t) => t.id));
+  latePick.push(...sampleFrom(rng, lateRest.filter((t) => !lateTaken.has(t.id) && !isLoser(t)), lateRest.filter((t) => !lateTaken.has(t.id)), lateCount - lateLosers));
+  const lateIds = new Set(latePick.map((t) => t.id));
+  const trailable = tagged.filter((t) => !widenedIds.has(t.id) && !earlyIds.has(t.id) && (t.exitReason === "trailing-stop" || t.exitReason === "breakeven-stop"));
+  const trailedIds = new Set(sample(rng, trailable, Math.min(trailable.length, Math.max(2, Math.ceil(trailable.length * 0.6)))).map((t) => t.id));
+
+  return tagged.map((trade) => {
+    const tick = trade.instrumentSnapshot.tickSize;
+    const dir = trade.direction === "long" ? 1 : -1;
+    const delay = lateIds.has(trade.id) ? randInt(rng, 10, 40) : randInt(rng, 0, 3);
+    const loggedAtMarket = addMinutes(trade.entryTime, delay);
+    const loggedAt = marketTimeToIso(loggedAtMarket) ?? trade.createdAt;
+    const widened = widenedIds.has(trade.id);
+    const stopTicks = randInt(rng, 1, 3);
+    const changeDelay = randInt(rng, 3, 25);
+
+    // The plan holds the original stop: closer than the stored one when it was widened, farther when it was trailed.
+    // A widened stop ends 20-40% wider than the plan's stop distance (1, 2 or 3 ticks drawn above map to 20 / 30 / 40%).
+    const finalDist = Math.abs(trade.entryPrice - trade.stopLoss);
+    const widenFactor = 1 + 0.1 * (stopTicks + 1);
+    const plannedDist = Math.min(roundToTick(finalDist / widenFactor, tick), finalDist - tick);
+    const planStop = widened
+      ? roundToTick(trade.entryPrice - dir * Math.max(plannedDist, tick), tick)
+      : trailedIds.has(trade.id)
+        ? roundToTick(trade.stopLoss - dir * stopTicks * tick, tick)
+        : trade.stopLoss;
+    const planChanges: PlanChange[] = [];
+    if (planStop !== trade.stopLoss) {
+      const atMarket = addMinutes(loggedAtMarket, changeDelay);
+      planChanges.push({ field: "stopLoss", from: planStop, to: trade.stopLoss, at: marketTimeToIso(atMarket) ?? loggedAt, atMarket });
+    }
+    return {
+      ...trade,
+      plan: { ...planFromTrade(trade, loggedAt), stopLoss: planStop, loggedAtMarket },
+      ...(planChanges.length > 0 ? { planChanges } : {}),
+      loggedLive: true,
+    };
+  });
+}
+
+/** Two trades opened on the demo end date and still running: they feed the Open trades panel and no statistic. */
+function makeOpenForwardTrades(closed: Trade[], session: BacktestSession, endDate: string, nowIso: string): Trade[] {
+  const template = [...closed].sort((a, b) => b.tradeNumber - a.tradeNumber)[0];
+  if (!template) return [];
+  const spec = PRESET_BY_SYMBOL.get(template.symbol)!;
+  const tick = spec.tickSize;
+  const base = template.entryPrice;
+  const nowMarket = isoToMarketTime(nowIso);
+  const specs: { time: string; direction: Direction; offsetPts: number; riskTicks: number; rr: number; setup: string; trigger: string; ago: number }[] = [
+    { time: "09:35", direction: "long", offsetPts: 0, riskTicks: 60, rr: 2, setup: "London OB", trigger: "Order block retest in London after the Asia sweep", ago: 75 },
+    { time: "10:50", direction: "short", offsetPts: 3, riskTicks: 50, rr: 2.5, setup: "Sup OB", trigger: "Supply order block rejection with displacement", ago: 20 },
+  ];
+  return specs.map((o, i) => {
+    let entryTime = `${endDate}T${o.time}`;
+    // Running "now" on the end date: the trade cannot have opened in the future.
+    if (datePart(nowMarket) === endDate && (minutesBetween(nowMarket, entryTime) ?? 0) > 0) {
+      entryTime = addMinutes(nowMarket, -o.ago);
+      if (datePart(entryTime) !== endDate) entryTime = `${endDate}T00:00`;
+    }
+    const dir = o.direction === "long" ? 1 : -1;
+    const entryPrice = roundToTick(base + o.offsetPts, tick);
+    const stopLoss = roundToTick(entryPrice - dir * o.riskTicks * tick, tick);
+    const takeProfit = roundToTick(entryPrice + dir * Math.round(o.rr * o.riskTicks) * tick, tick);
+    const suggested = suggestPositionSize({ entryPrice, stopLoss, instrumentSnapshot: template.instrumentSnapshot }, { riskModel: "fixed-dollar", riskValue: MGC_FORWARD.riskDollars }) ?? 1;
+    const contracts = Math.min(MGC_FORWARD.maxContracts[template.symbol] ?? 3, Math.max(MGC_FORWARD.minContracts ?? 1, suggested));
+    const loggedAtMarket = addMinutes(entryTime, i);
+    const loggedAt = marketTimeToIso(loggedAtMarket) ?? nowIso;
+    const n = template.tradeNumber + 1 + i;
+    const trade: Trade = {
+      ...template,
+      id: `demo-trade-${MGC_FORWARD.key}-${String(n).padStart(4, "0")}`,
+      tradeNumber: n,
+      direction: o.direction,
+      entryTime,
+      exitTime: undefined,
+      entryPrice,
+      plannedEntryPrice: undefined,
+      contracts,
+      entryType: "limit",
+      stopLoss,
+      takeProfit,
+      exits: [],
+      maePrice: undefined,
+      mfePrice: undefined,
+      commission: spec.isMicro ? Number((1.3 * contracts).toFixed(2)) : undefined,
+      setup: o.setup,
+      setupGrade: "A",
+      checklistMet: [...session.checklist],
+      entryTrigger: o.trigger,
+      marketSession: classifyMarketSession(entryTime),
+      followedPlan: true,
+      mistakes: [],
+      confidence: 4,
+      emotionalState: "calm",
+      exitReason: "unset",
+      postExit: undefined,
+      tags: [],
+      notes: undefined,
+      planChanges: undefined,
+      plan: undefined,
+      loggedLive: undefined,
+    };
+    // Drop the explicit undefined keys so the stored object matches a trade saved from the form.
+    const clean = Object.fromEntries(Object.entries(trade).filter(([, v]) => v !== undefined)) as unknown as Trade;
+    return { ...clean, plan: { ...planFromTrade(clean, loggedAt), loggedAtMarket }, loggedLive: true };
+  });
+}
+
 const shiftIso = (iso: string, ms: number): string => {
   const t = Date.parse(iso);
   return Number.isFinite(t) ? new Date(t + ms).toISOString() : iso;
@@ -766,7 +952,8 @@ export function generateDemoData(opts: DemoOptions): DemoData {
   const tradesA = makeTrades(rngA, mulberry32(seed + 101), ES, buildDays(rngA, ES, dates), opts.nowIso, sessionA.checklist, sessionA.timeframes);
   const tradesB = makeTrades(rngB, mulberry32(seed + 202), NQ, buildDays(rngB, NQ, dates), opts.nowIso, sessionB.checklist, sessionB.timeframes);
   const tradesG = makeTrades(rngG, mulberry32(seed + 303), MGC, buildDays(rngG, MGC, gold), opts.nowIso, sessionGold.checklist, sessionGold.timeframes);
-  const tradesF = generateForwardTrades(seed, goldForward, sessionForward, opts.nowIso, meanR(tradesG, sessionGold));
+  const closedF = applyForwardDiscipline(mulberry32(seed + 8675309), generateForwardTrades(seed, goldForward, sessionForward, opts.nowIso, meanR(tradesG, sessionGold)), sessionForward);
+  const tradesF = [...closedF, ...makeOpenForwardTrades(closedF, sessionForward, opts.endDate, opts.nowIso)];
   return {
     sessions: [sessionGold, sessionA, sessionB, sessionForward],
     trades: [...tradesG, ...tradesA, ...tradesB, ...tradesF],

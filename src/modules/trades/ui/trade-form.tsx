@@ -12,13 +12,15 @@ import { NotFound, PageHeader, PageSkeleton } from "@/shared/ui/primitives";
 import { newId, nowIso, todayLocalDate } from "@/shared/lib/id";
 import { useInstruments } from "@/modules/instruments/ui/use-instruments";
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
-import { sessionKind, type BacktestSession } from "@/modules/sessions/domain/types";
+import { useNowIso } from "@/shared/lib/use-market-now";
+import { sessionKind, type BacktestSession, type LogMode } from "@/modules/sessions/domain/types";
 import { useSession } from "@/modules/sessions/infrastructure/sessions.repo";
 import {
   CONFIDENCE_OPTIONS,
   DAY_TYPE_OPTIONS,
   EMOTIONAL_STATE_OPTIONS,
   ENTRY_TYPE_OPTIONS,
+  EXIT_REASON_CHOICES,
   EXIT_REASON_OPTIONS,
   HTF_BIAS_OPTIONS,
   KEY_LEVEL_OPTIONS,
@@ -36,20 +38,23 @@ import {
   TIMEFRAME_SUGGESTIONS,
 } from "../domain/constants";
 import { classifyMarketSession, datePart, marketTimeNow } from "../domain/market-time";
+import { deriveMainExitReason, planNudges, suggestLegReason } from "../domain/plan";
 import { buildQuickExit, quickExitBlocker, type QuickExitKind } from "../domain/quick-exit";
-import type { Confidence, Direction, ExitLeg, Trade } from "../domain/types";
+import type { AttachmentStage, Confidence, Direction, ExitLeg, Trade } from "../domain/types";
 import { tradeWarnings, validateTrade } from "../domain/validation";
 import {
   addAttachment,
   removeAttachment,
   saveTrade,
+  updateAttachmentStage,
   useAttachments,
   useMistakeValues,
   useSetupNames,
   useTrade,
   useTrades,
 } from "../infrastructure/trades.repo";
-import { Collapsible, DateTimeInput, F, ImageDropZone, MistakesPicker, OptionSelect, Thumb, type PendingImage } from "./trade-form-parts";
+import { Collapsible, DateTimeInput, F, ImageDropZone, MistakesPicker, OptionSelect, StageSelect, Thumb, type PendingImage } from "./trade-form-parts";
+import { QuickLogCard } from "./trade-form-quick";
 import { TradePreview } from "./trade-preview";
 import { chartSnapshotOf, relatedContracts, type InstrumentSpec } from "@/modules/instruments/domain/instruments";
 
@@ -73,7 +78,7 @@ function chartFields(chartSymbol: string | undefined, symbol: string, instrument
   return { chartSymbol, chartInstrumentSnapshot: inst ? chartSnapshotOf(inst) : fallback };
 }
 
-function blankDraft(session: BacktestSession, instruments: InstrumentSpec[], previous: Trade | undefined, nowStamp: string): Draft {
+function blankDraft(session: BacktestSession, instruments: InstrumentSpec[], previous: Trade | undefined, nowStamp: string, live: boolean): Draft {
   const cross = session.crossTrading?.enabled ? session.crossTrading : undefined;
   const symbol = cross && session.instruments.includes(cross.executionSymbol)
     ? cross.executionSymbol
@@ -82,8 +87,8 @@ function blankDraft(session: BacktestSession, instruments: InstrumentSpec[], pre
       : session.defaultSymbol;
   const inst = instruments.find((i) => i.symbol === symbol);
   const baseDate = previous ? datePart(previous.entryTime) : (session.dataFrom ?? todayLocalDate());
-  // Forward tests are logged live: default to now in exchange-local time.
-  const entryTime = sessionKind(session) === "forward" ? marketTimeNow() : `${baseDate}T09:30`;
+  // Live logging (forward tests and quick log) defaults to now in exchange-local time.
+  const entryTime = live ? marketTimeNow() : `${baseDate}T09:30`;
   return {
     id: newId(),
     sessionId: session.id,
@@ -151,7 +156,7 @@ function errorSection(key: string): string {
 /* Page wrapper: loads everything the form needs                               */
 /* -------------------------------------------------------------------------- */
 
-export function TradeFormPage({ sessionId, tradeId }: { sessionId?: string; tradeId?: string }) {
+export function TradeFormPage({ sessionId, tradeId, initialMode, close = false }: { sessionId?: string; tradeId?: string; initialMode?: LogMode; close?: boolean }) {
   const existing = useTrade(tradeId);
   const effectiveSessionId = sessionId ?? (existing ? existing.sessionId : undefined);
   const session = useSession(effectiveSessionId);
@@ -161,7 +166,7 @@ export function TradeFormPage({ sessionId, tradeId }: { sessionId?: string; trad
   if (tradeId && existing === null) return <NotFound what="Trade" backHref="/sessions" backLabel="Back to sessions" />;
   if (session === null) return <NotFound what="Session" backHref="/sessions" backLabel="Back to sessions" />;
   if (!session || !trades || !instruments || (tradeId && !existing)) return <PageSkeleton rows={4} />;
-  return <TradeForm key={tradeId ?? "new"} session={session} trades={trades} instruments={instruments} existing={existing ?? null} />;
+  return <TradeForm key={tradeId ?? "new"} session={session} trades={trades} instruments={instruments} existing={existing ?? null} initialMode={initialMode} close={close} />;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -173,25 +178,44 @@ function TradeForm({
   trades,
   instruments,
   existing,
+  initialMode,
+  close,
 }: {
   session: BacktestSession;
   trades: Trade[];
   instruments: InstrumentSpec[];
   existing: Trade | null;
+  initialMode?: LogMode;
+  close: boolean;
 }) {
   const router = useRouter();
   const isEdit = !!existing;
+  const forward = sessionKind(session) === "forward";
+  /** Close flow: an open trade opened from "Close trade" lands on the exits with everything else collapsed. */
+  const closeFlow = close && !!existing && existing.exits.length === 0;
+  const [mode, setModeState] = React.useState<LogMode>(isEdit ? "full" : (initialMode ?? "full"));
+  const quick = !isEdit && mode === "quick";
   const lastTrade = React.useMemo(
     () => [...trades].sort((a, b) => b.tradeNumber - a.tradeNumber)[0],
     [trades],
   );
-  const [d, setD] = React.useState<Draft>(() => existing ?? blankDraft(session, instruments, lastTrade, nowIso()));
+  const [d, setD] = React.useState<Draft>(() => {
+    if (existing) {
+      // A planned trade that is still open has no exit reason yet: never let a stored "manual" read as an early exit.
+      const base: Draft = existing.plan && existing.exits.length === 0 && existing.exitReason === "manual" ? { ...existing, exitReason: "unset" } : existing;
+      return closeFlow && forward && !existing.exitTime ? { ...base, exitTime: marketTimeNow() } : base;
+    }
+    return blankDraft(session, instruments, lastTrade, nowIso(), forward || initialMode === "quick");
+  });
   const [sessionTouched, setSessionTouched] = React.useState(isEdit);
   const [submitted, setSubmitted] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [flash, setFlash] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState<PendingImage[]>([]);
-  const [outcomeMode, setOutcomeMode] = React.useState<"closed" | "open">(existing && existing.exits.length === 0 ? "open" : "closed");
+  const [outcomeMode, setOutcomeMode] = React.useState<"closed" | "open">(closeFlow ? "closed" : existing && existing.exits.length === 0 ? "open" : "closed");
+  /** Quick log always saves an open trade, whatever the full form's outcome toggle says. */
+  const effectiveOutcome = quick ? "open" : outcomeMode;
+  const nowStampIso = useNowIso();
   const [crossOn, setCrossOn] = React.useState<boolean>(() => !!d.chartSymbol && d.chartSymbol !== d.symbol);
   const setupNames = useSetupNames();
   const knownMistakes = useMistakeValues();
@@ -200,10 +224,23 @@ function TradeForm({
 
   const patch = React.useCallback((p: Partial<Draft>) => setD((cur) => ({ ...cur, ...p })), []);
 
-  const normalized = React.useMemo(
-    () => normalize(outcomeMode === "open" ? { ...d, exits: [], exitTime: undefined, postExit: undefined } : d),
-    [d, outcomeMode],
-  );
+  const storedPlan = existing?.plan;
+  const normalized = React.useMemo(() => {
+    if (effectiveOutcome === "open") return normalize({ ...d, exits: [], exitTime: undefined, postExit: undefined });
+    // Trades with a plan: an unset main reason takes the reason every leg shares.
+    return normalize(storedPlan ? { ...d, exitReason: deriveMainExitReason(d.exitReason, d.exits) } : d);
+  }, [d, effectiveOutcome, storedPlan]);
+  const nudges = planNudges({
+    plan: storedPlan,
+    direction: d.direction,
+    stopLoss: d.stopLoss,
+    exitReason: normalized.exitReason,
+    closed: outcomeMode === "closed" && d.exits.length > 0,
+    tickSize: d.instrumentSnapshot.tickSize,
+    nowIso: nowStampIso,
+  });
+  /** Stage a new screenshot gets: entry while the trade is open, result in the close flow, otherwise untagged. */
+  const defaultStage: AttachmentStage | undefined = effectiveOutcome === "open" ? "entry" : closeFlow ? "result" : undefined;
   const validation = React.useMemo(() => validateTrade(normalized), [normalized]);
   const warnings = React.useMemo(
     () => (Number.isFinite(d.entryPrice) && Number.isFinite(d.stopLoss) ? tradeWarnings(normalized) : []),
@@ -225,22 +262,37 @@ function TradeForm({
   }, [trades, session, d.id]);
 
   /* ---- paste + files ---- */
-  const addFiles = React.useCallback((files: File[]) => {
+  const addFiles = React.useCallback((files: File[], stage?: AttachmentStage) => {
     const imgs = files.filter((f) => f.type.startsWith("image/"));
     if (imgs.length === 0) return;
-    setPending((p) => [...p, ...imgs.map((blob) => ({ id: newId(), blob, caption: "" }))]);
+    setPending((p) => [...p, ...imgs.map((blob) => ({ id: newId(), blob, caption: "", ...(stage ? { stage } : {}) }))]);
   }, []);
+  const addPasted = React.useCallback((files: File[]) => addFiles(files, defaultStage), [addFiles, defaultStage]);
   React.useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const files = [...(e.clipboardData?.items ?? [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter((f): f is File => !!f);
       if (files.length > 0) {
         e.preventDefault();
-        addFiles(files);
+        addPasted(files);
       }
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [addFiles]);
+  }, [addPasted]);
+
+  /* ---- close flow: land on the exits ---- */
+  React.useEffect(() => {
+    if (closeFlow) document.getElementById("sec-exits")?.scrollIntoView({ block: "start" });
+  }, [closeFlow]);
+
+  /* ---- quick / full switch keeps the same draft ---- */
+  function setMode(next: LogMode) {
+    setModeState(next);
+    const url = new URL(window.location.href);
+    if (next === "quick") url.searchParams.set("mode", "quick");
+    else url.searchParams.delete("mode");
+    window.history.replaceState(null, "", url);
+  }
 
   /* ---- field handlers ---- */
   function setEntryTime(v: string | undefined) {
@@ -273,16 +325,31 @@ function TradeForm({
     patch(chartFields(chartSymbol, d.symbol, instruments, d.chartInstrumentSnapshot));
   }
   function setLeg(i: number, p: Partial<ExitLeg>) {
-    patch({ exits: d.exits.map((e, idx) => (idx === i ? { ...e, ...p } : e)) });
+    patch({
+      exits: d.exits.map((e, idx) => {
+        if (idx !== i) return e;
+        const next = { ...e, ...p };
+        // Planned trades: a leg priced exactly at the current stop / target gets that reason unless one is already set.
+        if (storedPlan && p.price !== undefined && next.reason === undefined) {
+          const suggested = suggestLegReason(p.price, fin(d.stopLoss), fin(d.takeProfit));
+          if (suggested) next.reason = suggested;
+        }
+        return next;
+      }),
+    });
   }
   function addLeg() {
     const used = d.exits.reduce((s, e) => s + (Number.isFinite(e.contracts) ? e.contracts : 0), 0);
     const remaining = Number.isFinite(d.contracts) ? Math.max(1, d.contracts - used) : NaN;
-    patch({ exits: [...d.exits, { price: NaN, contracts: remaining }] });
+    patch({ exits: [...d.exits, { price: NaN, contracts: remaining, ...(closeFlow && d.exitTime ? { time: d.exitTime } : {}) }] });
   }
   function quickExit(kind: QuickExitKind) {
     const exits = buildQuickExit({ kind, stopLoss: fin(d.stopLoss), takeProfit: fin(d.takeProfit), contracts: fin(d.contracts), exits: d.exits });
-    if (exits) patch({ exits, exitReason: kind });
+    if (exits) {
+      // The close flow stamps the exit with the time it was clicked (forward tests default it to now).
+      if (!exits[0].time && d.exitTime) exits[0] = { ...exits[0], time: d.exitTime };
+      patch({ exits, exitReason: kind });
+    }
   }
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -298,10 +365,10 @@ function TradeForm({
     setSaving(true);
     try {
       const stored = await saveTrade(finalTrade, { isNew: !isEdit });
-      for (const p of pending) await addAttachment(stored.id, p.blob, p.caption.trim() || undefined);
+      for (const p of pending) await addAttachment(stored.id, p.blob, p.caption.trim() || undefined, p.stage);
       setPending([]);
       if (next) {
-        const fresh = blankDraft(session, instruments, stored, nowIso());
+        const fresh = blankDraft(session, instruments, stored, nowIso(), forward || quick);
         setD(fresh);
         setCrossOn(!!fresh.chartSymbol);
         setSubmitted(false);
@@ -311,7 +378,7 @@ function TradeForm({
         window.scrollTo({ top: 0, behavior: "smooth" });
         firstFieldRef.current?.focus();
       } else {
-        router.push(`/trades/${stored.id}`);
+        router.push(quick ? `/sessions/${session.id}` : `/trades/${stored.id}`);
       }
     } finally {
       setSaving(false);
@@ -342,17 +409,59 @@ function TradeForm({
       }}
     >
       <PageHeader
-        title={isEdit ? `Edit trade #${existing.tradeNumber}` : "Log a trade"}
-        description={`${session.name}. Ctrl+Enter saves, Ctrl+Shift+Enter saves and starts the next trade.`}
+        title={closeFlow ? `Close trade #${existing.tradeNumber}` : isEdit ? `Edit trade #${existing.tradeNumber}` : quick ? "Quick log" : "Log a trade"}
+        description={`${session.name}. ${quick ? "Saves as an open trade and freezes your plan. Close it later from Open trades." : "Ctrl+Enter saves, Ctrl+Shift+Enter saves and starts the next trade."}`}
+        actions={
+          !isEdit ? (
+            <Segmented<LogMode>
+              label="Logging mode"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "quick", label: "Quick log" },
+                { value: "full", label: "Full form" },
+              ]}
+            />
+          ) : undefined
+        }
       />
+      {nudges.length > 0 && (
+        <div role="status" className="mb-3 flex flex-col gap-1 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm">
+          {nudges.map((n) => (
+            <p key={n}>{n}</p>
+          ))}
+        </div>
+      )}
       {flash && (
         <p role="status" className="mb-3 rounded-md border border-pos/40 bg-pos/10 px-3 py-2 text-sm">
           {flash}
         </p>
       )}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        {quick ? (
+          <div className="min-w-0">
+            <QuickLogCard
+              draft={d}
+              patch={patch}
+              session={session}
+              symbolChoices={symbolChoices}
+              chartChoices={chartChoices}
+              crossOn={crossOn}
+              chartHint={chartTickWarning}
+              setupNames={setupNames ?? []}
+              pending={pending}
+              onSymbol={setSymbol}
+              onChartSymbol={setChartSymbol}
+              onEntryTime={setEntryTime}
+              onFiles={(files) => addFiles(files, "entry")}
+              onRemovePending={(id) => setPending((list) => list.filter((x) => x.id !== id))}
+              msg={msg}
+              warn={warn}
+            />
+          </div>
+        ) : (
         <div className="flex min-w-0 flex-col gap-3">
-          <Collapsible title="1. Basics" defaultOpen forceOpen={errorSections.has("basics")}>
+          <Collapsible title="1. Basics" defaultOpen={!closeFlow} forceOpen={errorSections.has("basics")}>
             <F label="Symbol" htmlFor="t-symbol" error={msg("symbol")}>
               <select
                 id="t-symbol"
@@ -423,7 +532,7 @@ function TradeForm({
             </F>
           </Collapsible>
 
-          <Collapsible title="2. Entry & risk" defaultOpen forceOpen={errorSections.has("entry")}>
+          <Collapsible title="2. Entry & risk" defaultOpen={!closeFlow} forceOpen={errorSections.has("entry")}>
             <F label="Entry price" htmlFor="t-entry" error={msg("entryPrice") ?? undefined} hint={warn("entryPrice")}>
               <NumberInput id="t-entry" value={fin(d.entryPrice)} onValue={(v) => patch({ entryPrice: v ?? NaN })} aria-invalid={!!msg("entryPrice")} />
             </F>
@@ -449,7 +558,7 @@ function TradeForm({
             </div>
           </Collapsible>
 
-          <Collapsible title="3. Exits" hint={outcomeMode === "open" ? "open trade" : `${legTotal}/${Number.isFinite(d.contracts) ? d.contracts : "?"} contracts`} defaultOpen forceOpen={errorSections.has("exits")}>
+          <Collapsible id="sec-exits" title="3. Exits" hint={outcomeMode === "open" ? "open trade" : `${legTotal}/${Number.isFinite(d.contracts) ? d.contracts : "?"} contracts`} defaultOpen forceOpen={errorSections.has("exits")}>
             <div className="col-span-2 flex flex-wrap items-center gap-3 md:col-span-3">
               <Segmented
                 label="Trade state"
@@ -474,7 +583,7 @@ function TradeForm({
                         <DateTimeInput id={`leg-time-${i}`} value={leg.time} onChange={(time) => setLeg(i, { time })} invalid={!!msg(`exits.${i}.time`)} />
                       </F>
                       <F label="Reason" htmlFor={`leg-reason-${i}`}>
-                        <OptionSelect id={`leg-reason-${i}`} value={leg.reason} options={EXIT_REASON_OPTIONS} allowEmpty onChange={(reason) => setLeg(i, { reason })} />
+                        <OptionSelect id={`leg-reason-${i}`} value={leg.reason} options={EXIT_REASON_CHOICES} allowEmpty onChange={(reason) => setLeg(i, { reason })} />
                       </F>
                       <Button type="button" variant="ghost" size="icon-sm" className="mt-5" aria-label={`Remove exit leg ${i + 1}`} onClick={() => patch({ exits: d.exits.filter((_, idx) => idx !== i) })}>
                         <Trash2 />
@@ -513,11 +622,14 @@ function TradeForm({
                   <DateTimeInput id="t-exit-time" value={d.exitTime} onChange={(exitTime) => patch({ exitTime })} invalid={!!msg("exitTime")} />
                 </F>
                 <F label="Main exit reason" htmlFor="t-exit-reason">
-                  <OptionSelect id="t-exit-reason" value={d.exitReason} options={EXIT_REASON_OPTIONS} onChange={(v) => v && patch({ exitReason: v })} />
+                  <OptionSelect id="t-exit-reason" value={d.exitReason} options={storedPlan || d.exitReason === "unset" ? EXIT_REASON_OPTIONS : EXIT_REASON_CHOICES} onChange={(v) => v && patch({ exitReason: v })} />
                 </F>
-                <F label="After I exited, price..." htmlFor="t-post-exit" hint="Feeds the stopped-then-target and early-exit KPIs.">
+                <F label="After I exited, price..." htmlFor="t-post-exit" hint="Feeds the stopped-then-target and early-exit KPIs." highlight={closeFlow}>
                   <OptionSelect id="t-post-exit" value={d.postExit} options={POST_EXIT_OPTIONS} allowEmpty onChange={(postExit) => patch({ postExit })} />
                 </F>
+                <div className="col-span-2 md:col-span-3">
+                  <ImageDropZone label="Result screenshot" onFiles={(files) => addFiles(files, "result")} />
+                </div>
               </>
             )}
           </Collapsible>
@@ -541,7 +653,7 @@ function TradeForm({
             </F>
           </Collapsible>
 
-          <Collapsible title="6. Setup & checklist" defaultOpen>
+          <Collapsible title="6. Setup & checklist" defaultOpen={!closeFlow}>
             <F label="Setup" htmlFor="t-setup" hint="Free text. Past setups are suggested.">
               <Input id="t-setup" list="t-setup-list" value={d.setup} onChange={(e) => patch({ setup: e.target.value })} />
               <datalist id="t-setup-list">
@@ -637,10 +749,10 @@ function TradeForm({
             )}
           </Collapsible>
 
-          <Collapsible title="10. Review, psychology & screenshots" defaultOpen>
+          <Collapsible title="10. Review, psychology & screenshots" defaultOpen={!closeFlow}>
             <label className="col-span-2 flex items-center gap-2 text-sm md:col-span-3">
               <Checkbox checked={d.followedPlan} onChange={(e) => patch({ followedPlan: e.target.checked })} />
-              I followed the plan
+              I followed my rules (self-assessed)
             </label>
             <div className="col-span-2 md:col-span-3">
               <p className="mb-1 text-xs font-medium text-muted-foreground">Mistakes</p>
@@ -668,7 +780,10 @@ function TradeForm({
               {((existingAttachments?.length ?? 0) > 0 || pending.length > 0) && (
                 <div className="flex flex-wrap gap-3">
                   {(existingAttachments ?? []).map((a) => (
-                    <Thumb key={a.id} blob={a.blob} caption={a.caption} onRemove={() => removeAttachment(a.id)} />
+                    <div key={a.id} className="flex flex-col gap-1">
+                      <Thumb blob={a.blob} caption={a.caption} onRemove={() => removeAttachment(a.id)} />
+                      <StageSelect value={a.stage} onChange={(stage) => void updateAttachmentStage(a.id, stage)} />
+                    </div>
                   ))}
                   {pending.map((p) => (
                     <div key={p.id} className="flex flex-col gap-1">
@@ -680,14 +795,16 @@ function TradeForm({
                         value={p.caption}
                         onChange={(e) => setPending((list) => list.map((x) => (x.id === p.id ? { ...x, caption: e.target.value } : x)))}
                       />
+                      <StageSelect value={p.stage} onChange={(stage) => setPending((list) => list.map((x) => (x.id === p.id ? { ...x, stage } : x)))} />
                     </div>
                   ))}
                 </div>
               )}
-              <ImageDropZone onFiles={addFiles} />
+              <ImageDropZone onFiles={addPasted} />
             </div>
           </Collapsible>
         </div>
+        )}
 
         <aside className="lg:sticky lg:top-16 lg:self-start" aria-label="Live preview">
           <TradePreview draft={normalized} session={session} equity={equity} onUseSize={(n) => patch({ contracts: n })} warnings={warnings.map((w) => w.message)} />
@@ -709,7 +826,7 @@ function TradeForm({
           </Button>
         )}
         <Button type="submit" disabled={saving}>
-          {isEdit ? "Save changes" : "Save trade"}
+          {closeFlow ? "Save and close trade" : isEdit ? "Save changes" : quick ? "Save as open trade" : "Save trade"}
         </Button>
       </div>
     </form>

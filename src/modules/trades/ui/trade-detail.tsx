@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronLeft, ChevronRight, Copy, Pencil, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Pencil, Trash2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge, Card } from "@/components/ui/controls";
 import { Dialog } from "@/components/ui/dialog";
@@ -13,10 +13,12 @@ import { formatCurrency, formatDuration, formatNumber, formatPercent, formatPric
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
 import { useSession } from "@/modules/sessions/infrastructure/sessions.repo";
 import { optionLabel } from "../domain/constants";
-import { computeTradeMetrics, isCrossTraded } from "../domain/trade-math";
+import { computeTradeMetrics, isCrossTraded, pointValueOf, type TradeMetrics } from "../domain/trade-math";
 import { measuredSlippageTicks } from "../domain/slippage";
 import { sessionKind } from "@/modules/sessions/domain/types";
-import type { Trade } from "../domain/types";
+import { PLAN_R_MIN_DIFFERENCE, describeLogTiming, describePlanChange, isLiveLogged, planFlags, planR } from "../domain/plan";
+import { groupScreenshots, stageChoiceOf } from "../domain/screenshots";
+import type { Attachment, Trade } from "../domain/types";
 import { deleteTrades, duplicateTrade, useAttachments, useTrade, useTrades } from "../infrastructure/trades.repo";
 import { useBlobUrl, Thumb } from "./trade-form-parts";
 import { TradeLadder } from "./trade-ladder";
@@ -106,6 +108,12 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
               Next
               <ChevronRight data-icon="inline-end" />
             </LinkButton>
+            {!m.hasExits && (
+              <LinkButton href={`/trades/${trade.id}/edit?close=1`} size="sm">
+                <XCircle data-icon="inline-start" />
+                Close trade
+              </LinkButton>
+            )}
             <LinkButton href={`/trades/${trade.id}/edit`} variant="outline" size="sm">
               <Pencil data-icon="inline-start" />
               Edit
@@ -162,6 +170,8 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
         </Card>
 
         <div className="grid gap-4 md:grid-cols-2">
+          <PlanCard trade={trade} tick={tick} m={m} />
+
           <Card className="p-4">
             <h2 className="mb-1 text-sm font-semibold">Execution</h2>
             <dl>
@@ -228,7 +238,7 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
           <Card className="p-4">
             <h2 className="mb-1 text-sm font-semibold">Review</h2>
             <dl>
-              <Item label="Followed plan" value={trade.followedPlan ? "Yes" : <Badge tone="warn">No</Badge>} />
+              <Item label="Followed my rules (self-assessed)" value={trade.followedPlan ? "Yes" : <Badge tone="warn">No</Badge>} />
               <Item label="Mistakes" value={<Chips items={trade.mistakes} group="mistakes" />} />
               <Item label="Confidence" value={`${trade.confidence} / 5`} />
               <Item label="Emotional state" value={trade.emotionalState ? optionLabel("emotionalState", trade.emotionalState) : undefined} />
@@ -251,11 +261,7 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
             and paste or drop images.
           </p>
         ) : (
-          <div className="flex flex-wrap gap-3">
-            {attachments.map((a, i) => (
-              <Thumb key={a.id} blob={a.blob} caption={a.caption} onOpen={() => setLightbox(i)} />
-            ))}
-          </div>
+          <Screenshots attachments={attachments} onOpen={setLightbox} />
         )}
       </Card>
 
@@ -272,6 +278,134 @@ export function TradeDetail({ tradeId }: { tradeId: string }) {
         }}
       />
     </div>
+  );
+}
+
+const STAGE_LABEL = { entry: "Entry", result: "Result", untagged: "" } as const;
+
+function StagedThumb({ a, onOpen, className }: { a: Attachment; onOpen: () => void; className?: string }) {
+  const label = STAGE_LABEL[stageChoiceOf(a)];
+  return (
+    <div className={className}>
+      {label && <p className="mb-1 text-xs font-medium text-muted-foreground">{label}</p>}
+      <Thumb blob={a.blob} caption={a.caption} onOpen={onOpen} />
+    </div>
+  );
+}
+
+/** Entry and result side by side when both exist (before / after), the rest below. */
+function Screenshots({ attachments, onOpen }: { attachments: Attachment[]; onOpen: (index: number) => void }) {
+  const g = groupScreenshots(attachments);
+  const open = (a: Attachment) => () => onOpen(attachments.findIndex((x) => x.id === a.id));
+  return (
+    <div className="flex flex-col gap-4">
+      {g.beforeAfter && g.entry && g.result && (
+        <div className="flex flex-wrap gap-6" aria-label="Before and after">
+          <StagedThumb a={g.entry} onOpen={open(g.entry)} />
+          <StagedThumb a={g.result} onOpen={open(g.result)} />
+        </div>
+      )}
+      {g.others.length > 0 && (
+        <div className="flex flex-wrap gap-3">
+          {g.others.map((a) => (
+            <StagedThumb key={a.id} a={a} onOpen={open(a)} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlanRow({ label, planned, final, changed }: { label: string; planned: string; final: string; changed: boolean }) {
+  return (
+    <tr className="border-t border-border">
+      <th scope="row" className="py-1 pr-3 text-left font-normal text-muted-foreground">
+        {label}
+      </th>
+      <td className="py-1 pr-3 text-right tabular">{planned}</td>
+      <td className="py-1 text-right tabular">
+        {final}
+        {changed && <span className="ml-1.5 text-xs text-muted-foreground">(changed)</span>}
+      </td>
+    </tr>
+  );
+}
+
+/** The plan frozen when the trade was first saved as open, what changed since, and the discipline flags. */
+function PlanCard({ trade, tick, m }: { trade: Trade; tick: number; m: TradeMetrics }) {
+  const plan = trade.plan;
+  if (!plan || !isLiveLogged(trade)) {
+    return (
+      <Card className="p-4 md:col-span-2">
+        <h2 className="mb-1 text-sm font-semibold">Plan</h2>
+        <p className="text-sm text-muted-foreground">
+          <Badge tone="neutral">Not live-logged</Badge> This trade was not saved as open when it was taken, so there is no frozen plan to compare against.
+        </p>
+      </Card>
+    );
+  }
+  const f = planFlags(trade);
+  const px = (v: number | undefined) => (v === undefined ? "—" : formatPrice(v, tick));
+  const onPlanR = m.isClosed && m.rMultiple !== null ? planR(plan, m.netPnl, pointValueOf(trade.instrumentSnapshot)) : null;
+  const showPlanR = onPlanR !== null && m.rMultiple !== null && Math.abs(onPlanR - m.rMultiple) >= PLAN_R_MIN_DIFFERENCE;
+  const flags: { label: string; tone: "pos" | "warn" | "info" | "neutral" }[] = [
+    ...(f.stopWidened ? [{ label: "Stop widened", tone: "warn" as const }] : []),
+    ...(f.stopTightened ? [{ label: "Stop tightened", tone: "info" as const }] : []),
+    ...(f.targetMoved ? [{ label: "Target moved", tone: "neutral" as const }] : []),
+    ...(f.sizeIncreased ? [{ label: "Size increased", tone: "warn" as const }] : []),
+    ...(f.earlyExit ? [{ label: "Early exit", tone: "warn" as const }] : []),
+    ...(f.followedPlan ? [{ label: "Kept the plan", tone: "pos" as const }] : []),
+  ];
+  return (
+    <Card className="p-4 md:col-span-2">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-semibold">Plan</h2>
+        <Badge tone={f.loggedOnTime ? "pos" : "warn"}>{describeLogTiming(f.loggedOffsetMinutes)}</Badge>
+        {flags.map((x) => (
+          <Badge key={x.label} tone={x.tone}>
+            {x.label}
+          </Badge>
+        ))}
+      </div>
+      <table className="w-full max-w-md text-sm">
+        <thead className="text-xs text-muted-foreground">
+          <tr>
+            <th className="py-1 pr-3 text-left font-medium">
+              <span className="sr-only">Field</span>
+            </th>
+            <th className="py-1 pr-3 text-right font-medium">Planned</th>
+            <th className="py-1 text-right font-medium">Final</th>
+          </tr>
+        </thead>
+        <tbody>
+          <PlanRow label="Entry" planned={px(plan.entryPrice)} final={px(trade.entryPrice)} changed={plan.entryPrice !== trade.entryPrice} />
+          <PlanRow label="Stop" planned={px(plan.stopLoss)} final={px(trade.stopLoss)} changed={plan.stopLoss !== trade.stopLoss} />
+          <PlanRow label="Target" planned={px(plan.takeProfit)} final={px(trade.takeProfit)} changed={plan.takeProfit !== trade.takeProfit} />
+          <PlanRow label="Contracts" planned={String(plan.contracts)} final={String(trade.contracts)} changed={plan.contracts !== trade.contracts} />
+        </tbody>
+      </table>
+      {showPlanR && (
+        <p className="mt-2 text-sm">
+          R on planned risk: <Signed value={onPlanR} format={(v) => formatR(v)} />{" "}
+          <span className="text-xs text-muted-foreground">
+            (R is {formatR(m.rMultiple)} on the final stop and size; this is net P&L over the risk you planned at entry)
+          </span>
+        </p>
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">Logged at {formatMarketTimeDisplay(plan.loggedAtMarket)} (exchange-local).</p>
+      {trade.planChanges && trade.planChanges.length > 0 && (
+        <div className="mt-2">
+          <h3 className="text-xs font-medium text-muted-foreground">Changes since logging</h3>
+          <ul className="mt-1 flex flex-col gap-0.5 text-sm">
+            {trade.planChanges.map((c, i) => (
+              <li key={i} className="tabular">
+                {describePlanChange(c, trade.direction, tick, trade.entryTime)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
   );
 }
 

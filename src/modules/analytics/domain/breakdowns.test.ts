@@ -62,7 +62,7 @@ describe("breakdown", () => {
 
   it("derives followedPlan and htf labels", () => {
     const f = breakdown(rows, "followedPlan");
-    expect(f.map((x) => x.label)).toEqual(["Followed plan", "Broke plan"]);
+    expect(f.map((x) => x.label)).toEqual(["Followed my rules", "Broke my rules"]);
   });
 });
 

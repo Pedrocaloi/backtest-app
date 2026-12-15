@@ -12,13 +12,16 @@ import { formatCurrency, formatNumber, formatPercent, formatR, formatRatio } fro
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
 import { EMPTY_FILTERS, type AnalyticsFilters } from "@/modules/analytics/domain/filters";
 import { computeMetrics } from "@/modules/analytics/domain/metrics";
-import { AnalyticsView } from "@/modules/analytics/ui/analytics-view";
+import { AnalyticsView, Section } from "@/modules/analytics/ui/analytics-view";
+import { DisciplineKpis } from "@/modules/analytics/ui/discipline-section";
+import { computeDiscipline } from "@/modules/analytics/domain/discipline";
 import { ChartsView } from "@/modules/charts/ui/charts-view";
+import { OpenTradesPanel } from "@/modules/trades/ui/open-trades-panel";
 import { TradesTable } from "@/modules/trades/ui/trades-table";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
 import { optionLabel } from "@/modules/trades/domain/constants";
 import { duplicateSession, setSessionStatus, useSession } from "../infrastructure/sessions.repo";
-import { ACCOUNT_TYPE_LABELS, RISK_MODEL_LABELS, type BacktestSession, SESSION_STATUS_LABELS, crossPairLabel, riskValueUnit, sessionKind } from "../domain/types";
+import { ACCOUNT_TYPE_LABELS, RISK_MODEL_LABELS, type BacktestSession, SESSION_STATUS_LABELS, crossPairLabel, logTradeHref, riskValueUnit, sessionKind } from "../domain/types";
 import { DeleteSessionDialog, SessionKindBadge, statusTone } from "./sessions-list";
 
 type Tab = "trades" | "analytics" | "charts" | "rules";
@@ -50,10 +53,9 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
   const [chartFilters, setChartFilters] = React.useState<AnalyticsFilters>(EMPTY_FILTERS);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
 
-  const metrics = React.useMemo(() => {
-    if (!session || !trades) return null;
-    return computeMetrics(analyzeTrades(trades, [session]), { startingBalance: session.startingBalance });
-  }, [session, trades]);
+  const analyzed = React.useMemo(() => (session && trades ? analyzeTrades(trades, [session]) : null), [session, trades]);
+  const metrics = React.useMemo(() => (session && analyzed ? computeMetrics(analyzed, { startingBalance: session.startingBalance }) : null), [session, analyzed]);
+  const discipline = React.useMemo(() => (analyzed ? computeDiscipline(analyzed) : null), [analyzed]);
 
   if (session === null) return <NotFound what="Session" backHref="/sessions" backLabel="Back to sessions" />;
   if (!session || !trades || !metrics) return <PageSkeleton />;
@@ -74,7 +76,7 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
         description={`${session.strategyName}${session.strategyVersion ? ` ${session.strategyVersion}` : ""} · ${session.instruments.join(", ")}${crossPairLabel(session) ? ` (${crossPairLabel(session)})` : ""} · ${trades.length} trades${open > 0 ? ` (${open} open)` : ""}${forwardLine(session)}`}
         actions={
           <>
-            <LinkButton href={`/sessions/${session.id}/trades/new`}>
+            <LinkButton href={logTradeHref(session)}>
               <Plus data-icon="inline-start" />
               Log trade
             </LinkButton>
@@ -114,6 +116,8 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
         <StatTile label="Starting balance" value={formatCurrency(session.startingBalance, { sign: false, decimals: 0 })} note={`Risk ${formatNumber(session.riskValue, 2)}${riskValueUnit(session.riskModel) === "$" ? " $" : riskValueUnit(session.riskModel) === "%" ? " %" : " contracts"}`} />
       </div>
 
+      <OpenTradesPanel trades={trades} sessions={[session]} className="mb-4" />
+
       <TabBar
         label="Session sections"
         value={tab}
@@ -127,6 +131,13 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
         ]}
       />
 
+      {tab === "trades" && discipline && discipline.liveLogged > 0 && (
+        <div className="mb-4">
+          <Section id="discipline" title="Discipline" description="Whether the live-logging habit holds in this session: logged at the click, no widened stops, no early exits.">
+            <DisciplineKpis stats={discipline} />
+          </Section>
+        </div>
+      )}
       {tab === "trades" && <TradesTable session={session} trades={trades} />}
       {tab === "analytics" && <AnalyticsView filters={analyticsFilters} onChange={setAnalyticsFilters} scopeSessionId={session.id} />}
       {tab === "charts" && <ChartsView filters={chartFilters} onChange={setChartFilters} scopeSessionId={session.id} />}

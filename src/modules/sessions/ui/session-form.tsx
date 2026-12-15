@@ -20,6 +20,7 @@ import {
   PROP_TEMPLATES,
   RISK_MODEL_LABELS,
   SESSION_STATUS_LABELS,
+  effectiveLogMode,
   riskValueUnit,
   sessionKind,
   type BacktestSession,
@@ -27,6 +28,7 @@ import {
   type CrossTrading,
   type ForwardAccountType,
   type ForwardInfo,
+  type LogMode,
   type SessionKind,
   type PropRules,
   type RiskModel,
@@ -216,6 +218,15 @@ function SessionForm({ initial }: { initial: BacktestSession | null }) {
               <option key={v} value={v}>{l}</option>
             ))}
           </Select>
+        </Field>
+        <Field label="Default trade logging" htmlFor="s-logmode">
+          <Select id="s-logmode" value={effectiveLogMode(s)} onChange={(e) => patch({ defaultLogMode: e.target.value as LogMode })}>
+            <option value="quick">Quick log</option>
+            <option value="full">Full form</option>
+          </Select>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            What the Log trade buttons open. Quick log saves the trade as open the moment you click, then you close it later. Forward tests default to Quick log, backtests to Full form.
+          </p>
         </Field>
         <Field label="Tags" htmlFor="s-tags">
           <ListInput id="s-tags" label="Tags" value={s.tags} onChange={(tags) => patch({ tags })} />

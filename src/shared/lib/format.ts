@@ -128,3 +128,18 @@ export function formatCompactCurrency(v: number): string {
 function trim(n: number): string {
   return fmt(1).format(n).replace(/\.0$/, "");
 }
+
+/** File sizes in binary units: "0 B", "812 B", "1.5 KB", "12 MB", "1.25 GB". */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (!isNum(bytes) || bytes < 0) return DASH;
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  const text = value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2);
+  return `${text.includes(".") ? text.replace(/\.?0+$/, "") : text} ${units[i]}`;
+}

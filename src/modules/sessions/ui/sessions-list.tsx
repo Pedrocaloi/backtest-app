@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, Copy, Pencil, Plus, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Copy, Download, FolderArchive, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/controls";
 import { Segmented } from "@/components/ui/tabs";
@@ -11,6 +11,9 @@ import { EmptyState, PageHeader, PageSkeleton, Signed, ConfirmDialog } from "@/s
 import { LinkButton } from "@/shared/ui/link-button";
 import { useFailure } from "@/shared/ui/failure-dialog";
 import { LoadDemoButton } from "@/modules/data-transfer/ui/demo-actions";
+import { SessionsManagerDialog } from "@/modules/data-transfer/ui/sessions-manager";
+import { exportSessionsFile } from "@/modules/data-transfer/infrastructure/session-transfer";
+import { downloadBlob } from "@/shared/lib/download";
 import { analyzeTrades } from "@/modules/analytics/domain/analyzed";
 import { computeMetrics, type Metrics } from "@/modules/analytics/domain/metrics";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
@@ -44,6 +47,22 @@ export function SessionsList() {
   const [filter, setFilter] = React.useState<StatusFilter>("all");
   const [typeFilter, setTypeFilter] = React.useState<TypeFilter>("all");
   const [removing, setRemoving] = React.useState<BacktestSession | null>(null);
+  const [managerOpen, setManagerOpen] = React.useState(false);
+  const exporting = React.useRef(false);
+
+  /** Downloads one session as a ZIP. A second click while it is being built is ignored. */
+  async function exportOne(session: BacktestSession) {
+    if (exporting.current) return;
+    exporting.current = true;
+    try {
+      await failure.guard("exporting the session", async () => {
+        const file = await exportSessionsFile([session.id]);
+        downloadBlob(file.fileName, file.blob);
+      });
+    } finally {
+      exporting.current = false;
+    }
+  }
 
   const stats = React.useMemo(() => {
     const map = new Map<string, { total: number; metrics: Metrics }>();
@@ -69,10 +88,16 @@ export function SessionsList() {
         title="Sessions"
         description="One session is one strategy test: a backtest over historical data, or a forward test traded in real time."
         actions={
-          <LinkButton href="/sessions/new">
-            <Plus data-icon="inline-start" />
-            New session
-          </LinkButton>
+          <>
+            <Button variant="outline" onClick={() => setManagerOpen(true)}>
+              <FolderArchive data-icon="inline-start" />
+              Sessions manager
+            </Button>
+            <LinkButton href="/sessions/new">
+              <Plus data-icon="inline-start" />
+              New session
+            </LinkButton>
+          </>
         }
       />
       {sessions.length === 0 ? (
@@ -190,6 +215,9 @@ export function SessionsList() {
                           >
                             {s.status === "archived" ? <ArchiveRestore /> : <Archive />}
                           </Button>
+                          <Button variant="ghost" size="icon-sm" aria-label={`Export ${s.name}`} onClick={() => void exportOne(s)}>
+                            <Download />
+                          </Button>
                           <Button variant="ghost" size="icon-sm" aria-label={`Delete ${s.name}`} onClick={() => setRemoving(s)}>
                             <Trash2 />
                           </Button>
@@ -210,6 +238,7 @@ export function SessionsList() {
           </div>
         </>
       )}
+      <SessionsManagerDialog open={managerOpen} onClose={() => setManagerOpen(false)} />
       <DeleteSessionDialog session={removing} tradeCount={removing ? (stats.get(removing.id)?.total ?? 0) : 0} onClose={() => setRemoving(null)} />
     </div>
   );

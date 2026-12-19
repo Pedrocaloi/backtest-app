@@ -9,7 +9,8 @@ import { breakdown } from "@/modules/analytics/domain/breakdowns";
 import { isCrossTraded } from "@/modules/trades/domain/trade-math";
 import { validateTrade } from "@/modules/trades/domain/validation";
 import { makeSession, makeTrade, NOW } from "@/test/fixtures";
-import { base64ToBytes, buildBackup, bytesToBase64, parseBackup, planMerge, serializeBackup } from "./backup";
+import { base64ToBytes, buildBackup, bytesToBase64, parseBackup, serializeBackup } from "./backup";
+import { planMerge, type ExistingState } from "./merge";
 import { csvTemplate, CSV_COLUMNS, parseTradesCsv, tradesToCsv, type CsvImportContext } from "./csv";
 import { DEMO_SESSION_IDS, generateDemoData, isDemoSession, replaceDemoData } from "./demo";
 
@@ -246,33 +247,60 @@ describe("backup", () => {
     if (!r.ok) expect(r.error).toMatch(/trades/);
   });
 
-  it("merge skips existing ids and orphans", () => {
-    const plan = planMerge(
-      { sessionIds: new Set(["s1"]), tradeIds: new Set(["t1"]), attachmentIds: new Set(), instrumentSymbols: new Set() },
-      backup,
-    );
-    expect(plan.sessions).toHaveLength(0);
-    expect(plan.trades).toHaveLength(0);
-    expect(plan.skipped.sessions).toBe(1);
-    expect(plan.skipped.trades).toBe(1);
-    expect(plan.attachments).toHaveLength(1); // trade t1 already exists locally, so its new attachment is kept
+  const empty: ExistingState = { sessions: [], trades: [], attachments: [], instrumentSymbols: new Set() };
+  // The backup's attachments carry no times (an old export), so their bytes are irrelevant here.
+  const incoming = {
+    sessions: backup.sessions,
+    trades: backup.trades,
+    attachments: backup.attachments,
+    customInstruments: backup.customInstruments,
+  };
 
-    const fresh = planMerge(
-      { sessionIds: new Set(), tradeIds: new Set(), attachmentIds: new Set(), instrumentSymbols: new Set() },
-      backup,
+  it("merge leaves records with the same updatedAt alone, adds what is new and drops nothing", () => {
+    const plan = planMerge(
+      { ...empty, sessions: [session], trades: [{ id: "t1", sessionId: "s1", tradeNumber: 1, createdAt: NOW, updatedAt: NOW }] },
+      incoming,
     );
-    expect(fresh.sessions).toHaveLength(1);
-    expect(fresh.trades).toHaveLength(1);
-    expect(fresh.attachments).toHaveLength(1);
+    expect(plan.writes.sessions).toHaveLength(0);
+    expect(plan.writes.trades).toHaveLength(0);
+    expect(plan.totals.added.sessions + plan.totals.updated.sessions).toBe(0);
+    expect(plan.sessions[0].trades.unchanged).toBe(1);
+    expect(plan.writes.attachments).toHaveLength(1); // trade t1 already exists locally, so its new attachment is kept
+    expect(plan.deletes).toEqual({ tradeIds: [], attachmentIds: [] });
+
+    const fresh = planMerge(empty, incoming);
+    expect(fresh.writes.sessions).toHaveLength(1);
+    expect(fresh.writes.trades).toHaveLength(1);
+    expect(fresh.writes.attachments).toHaveLength(1);
   });
 
   it("merge keeps new trades whose session already exists", () => {
-    const plan = planMerge(
-      { sessionIds: new Set(["s1"]), tradeIds: new Set(), attachmentIds: new Set(), instrumentSymbols: new Set() },
-      backup,
-    );
-    expect(plan.trades).toHaveLength(1);
-    expect(plan.attachments).toHaveLength(1);
+    const plan = planMerge({ ...empty, sessions: [session] }, incoming);
+    expect(plan.writes.trades).toHaveLength(1);
+    expect(plan.writes.attachments).toHaveLength(1);
+  });
+
+  it("keeps the optional screenshot updatedAt through a backup, and old backups without it still import", () => {
+    const withTime = buildBackup({
+      exportedAt: NOW,
+      sessions: [],
+      trades: [],
+      customInstruments: [],
+      settings: null,
+      attachments: [{ id: "a1", tradeId: "t1", mimeType: "image/png", dataBase64: "AAEC", createdAt: NOW, updatedAt: "2025-02-01T00:00:00.000Z" }],
+    });
+    const back = parseBackup(serializeBackup(withTime));
+    expect(back.ok && back.backup.attachments[0].updatedAt).toBe("2025-02-01T00:00:00.000Z");
+    const old = parseBackup(serializeBackup(backup));
+    expect(old.ok && old.backup.attachments[0].updatedAt).toBeUndefined();
+  });
+
+  it("reports a backup from a newer version of the app", () => {
+    const future = JSON.parse(serializeBackup(backup));
+    future.version = 99;
+    const r = parseBackup(JSON.stringify(future));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("newer-version");
   });
 
   it("encodes and decodes base64", () => {

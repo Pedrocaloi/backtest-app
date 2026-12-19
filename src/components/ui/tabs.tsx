@@ -52,12 +52,15 @@ export function Segmented<T extends string>({
   onChange,
   className,
   label,
+  disabled,
 }: {
   options: { value: T; label: React.ReactNode }[];
   value: T;
   onChange: (v: T) => void;
   className?: string;
   label?: string;
+  /** Really disabled: not focusable and ignored by the keyboard. */
+  disabled?: boolean;
 }) {
   return (
     <div role="group" aria-label={label} className={cn("inline-flex rounded-md border border-border p-0.5", className)}>
@@ -66,9 +69,10 @@ export function Segmented<T extends string>({
           key={o.value}
           type="button"
           aria-pressed={o.value === value}
+          disabled={disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            "h-6 rounded px-2 text-xs transition-colors",
+            "h-6 rounded px-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60",
             o.value === value ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
           )}
         >

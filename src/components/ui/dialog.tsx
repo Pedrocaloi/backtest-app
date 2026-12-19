@@ -60,6 +60,9 @@ export function Dialog({ open, onClose, title, description, children, footer, cl
       aria-describedby={description ? descId : undefined}
       className={cn("bj-dialog", className)}
       onClose={() => {
+        // Chrome delivers `close` on an animation frame. If the dialog was opened again meanwhile, this is the late event of
+        // the previous close and must not close the new one.
+        if (ref.current?.open) return;
         // Chrome's close watcher can close the dialog on a second Escape without firing `cancel`. While an action is
         // running that must not dismiss it: re-open it and keep the parent state untouched.
         if (!dismissible && open) {

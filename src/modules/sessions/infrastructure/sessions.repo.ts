@@ -4,6 +4,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/shared/db/db";
 import { RecordNotFoundError } from "@/shared/lib/app-errors";
 import { newId, nowIso } from "@/shared/lib/id";
+import { requestPersistentStorage } from "@/shared/lib/storage-persistence";
 import { DEFAULT_SETTINGS, type AppSettings, type BacktestSession } from "../domain/types";
 
 /** undefined while loading. */
@@ -20,6 +21,8 @@ export function useSession(id: string | undefined): BacktestSession | null | und
 export async function saveSession(session: BacktestSession, opts: { isNew?: boolean } = {}): Promise<void> {
   if (opts.isNew === false && (await db.sessions.get(session.id)) === undefined) throw new RecordNotFoundError("session");
   await db.sessions.put({ ...session, updatedAt: nowIso() });
+  // Once there is something worth keeping, ask the browser not to evict it (SPEC-v6 section 6). Never blocks or fails the save.
+  if (opts.isNew) void requestPersistentStorage();
 }
 
 /** Copies a session (rules, risk, checklist) without its trades. */
@@ -37,6 +40,7 @@ export async function duplicateSession(id: string): Promise<string> {
     createdAt: now,
     updatedAt: now,
   });
+  void requestPersistentStorage();
   return copyId;
 }
 

@@ -1,21 +1,30 @@
 "use client";
 
 import * as React from "react";
-import { Download, FileUp, Trash2, Upload } from "lucide-react";
+import { Download, FileUp, ImageDown, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge, Label, Select } from "@/components/ui/controls";
 import { Input } from "@/components/ui/controls";
 import { ConfirmDialog } from "@/shared/ui/primitives";
 import { useFailure } from "@/shared/ui/failure-dialog";
-import { InvalidBackupError, RecordNotFoundError } from "@/shared/lib/app-errors";
+import { InvalidBackupError, RecordNotFoundError, SessionFileError } from "@/shared/lib/app-errors";
 import { downloadText } from "@/shared/lib/download";
+import { formatBytes, formatPercent } from "@/shared/lib/format";
 import { todayLocalDate } from "@/shared/lib/id";
+import { getStorageStatus, requestPersistentStorage, type StorageStatus } from "@/shared/lib/storage-persistence";
 import { db } from "@/shared/db/db";
 import { useSessions } from "@/modules/sessions/infrastructure/sessions.repo";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
+import {
+  optimizeScreenshots,
+  useScreenshotStats,
+  type OptimizeProgress,
+  type OptimizeReport,
+} from "@/modules/trades/infrastructure/screenshot-optimizer";
 import { csvTemplate, tradesToCsv, type CsvImportResult } from "../domain/csv";
 import { CsvReportDialog, type CsvReport } from "./csv-report-dialog";
 import { parseBackup, type BackupFile } from "../domain/backup";
+import { describeTotals } from "../domain/merge";
 import {
   exportBackupJson,
   importBackup,
@@ -41,7 +50,9 @@ export function DataPanel() {
       <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
         Everything lives in this browser&apos;s IndexedDB. Clearing site data or switching browser profile deletes it, so export a JSON backup regularly.
       </p>
+      <StorageBlock />
       <BackupBlock />
+      <ScreenshotsBlock />
       <CsvExportBlock />
       <CsvImportBlock />
       <DemoBlock />
@@ -74,7 +85,10 @@ function BackupBlock() {
     }
     // The inline message stays; the dialog explains the first problem in plain English.
     setError(parsed.error);
-    failure.report(new InvalidBackupError(parsed.error, parsed.problem), "reading the backup file");
+    failure.report(
+      parsed.code === "newer-version" ? new SessionFileError("newer-version", parsed.problem) : new InvalidBackupError(parsed.error, parsed.problem),
+      "reading the backup file",
+    );
   }
 
   /** Throws on failure: callers decide how it is reported (the replace confirmation stays open). */
@@ -90,6 +104,9 @@ function BackupBlock() {
 
   return (
     <Block title="JSON backup (full)">
+      <p className="text-sm text-muted-foreground">
+        Merge keeps the newest version of every record (a trade closed on another computer replaces the open copy here) and never deletes anything. To move only some sessions, use Sessions manager on the Sessions page.
+      </p>
       <div className="flex flex-wrap items-end gap-3">
         <Button
           disabled={busy}
@@ -121,7 +138,7 @@ function BackupBlock() {
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" disabled={busy} onClick={() => void failure.guard("merging the backup", () => run("merge"))}>
               <Upload data-icon="inline-start" />
-              Merge (add missing records)
+              Merge (newest version wins)
             </Button>
             <Button variant="destructive" disabled={busy} onClick={() => setConfirmReplace(true)}>
               Replace everything
@@ -129,12 +146,7 @@ function BackupBlock() {
           </div>
         </div>
       )}
-      {summary && (
-        <p role="status" className="text-sm">
-          {summary.mode === "replace" ? "Replaced all data" : "Merged"}: added {summary.added.sessions} sessions, {summary.added.trades} trades, {summary.added.attachments} attachments, {summary.added.customInstruments} instruments.
-          {summary.mode === "merge" && ` Skipped as already present: ${summary.skipped.sessions} sessions, ${summary.skipped.trades} trades, ${summary.skipped.attachments} attachments.`}
-        </p>
-      )}
+      {summary && <BackupSummary summary={summary} />}
       <ConfirmDialog
         open={confirmReplace}
         title="Replace all data with this backup?"
@@ -147,6 +159,155 @@ function BackupBlock() {
           setConfirmReplace(false);
         }}
       />
+    </Block>
+  );
+}
+
+function BackupSummary({ summary }: { summary: ImportSummary }) {
+  const text = describeTotals(summary.totals);
+  return (
+    <div role="status" className="flex flex-col gap-1 text-sm">
+      <p>
+        <span className="font-medium">{summary.mode === "replace" ? "Replaced all data." : "Merged."}</span> Added: {text.added ?? "nothing"}.
+        {text.updated && ` Updated: ${text.updated}.`}
+        {text.keptHere && ` Kept as they were (newer or only on this computer): ${text.keptHere}.`}
+        {text.renumbered && ` ${text.renumbered}.`}
+      </p>
+      {summary.warnings.map((w) => (
+        <p key={w} className="text-muted-foreground">{w}</p>
+      ))}
+    </div>
+  );
+}
+
+function ScreenshotsBlock() {
+  const stats = useScreenshotStats();
+  const [confirm, setConfirm] = React.useState(false);
+  const [progress, setProgress] = React.useState<OptimizeProgress | null>(null);
+  const [report, setReport] = React.useState<OptimizeReport | null>(null);
+  const running = progress !== null;
+
+  return (
+    <Block title="Screenshots">
+      <p className="text-sm text-muted-foreground">
+        New screenshots are re-encoded as WebP (longest side at most 2560 px; lossless, or quality 0.9 when that is much smaller) when that saves at least 10%. GIF, SVG, animated images and WebP files that already fit are kept as they are. Optimize applies the same rule to the screenshots you already have.
+      </p>
+      <p className="text-sm" role="status">
+        {stats ? `${stats.count} screenshot${stats.count === 1 ? "" : "s"}, ${formatBytes(stats.bytes)} in total.` : "Counting screenshots..."}
+      </p>
+      <div>
+        <Button variant="outline" disabled={running || !stats || stats.count === 0} onClick={() => setConfirm(true)}>
+          <ImageDown data-icon="inline-start" />
+          Optimize screenshots
+        </Button>
+      </div>
+      {progress && (
+        <div className="flex flex-col gap-1" role="status" aria-busy="true">
+          <progress className="h-2 w-full max-w-md" value={progress.done} max={Math.max(progress.total, 1)} aria-label="Optimizing screenshots" />
+          <span className="text-xs text-muted-foreground">
+            Optimizing {Math.min(progress.done + 1, progress.total)} of {progress.total}. Keep this page open.
+          </span>
+        </div>
+      )}
+      {report && !running && (
+        <p role="status" className="text-sm">
+          {report.replaced === 0
+            ? `Nothing to optimize: ${report.total} screenshot${report.total === 1 ? " is" : "s are"} already as small as they can get (${formatBytes(report.bytesBefore)}).`
+            : `Optimized ${report.replaced} of ${report.total} screenshots: ${formatBytes(report.bytesBefore)} before, ${formatBytes(report.bytesAfter)} after (saved ${formatBytes(report.bytesBefore - report.bytesAfter)}, ${formatPercent(report.bytesBefore > 0 ? (report.bytesBefore - report.bytesAfter) / report.bytesBefore : 0, 0)}).`}
+        </p>
+      )}
+      <ConfirmDialog
+        open={confirm}
+        title="Optimize all screenshots?"
+        description={`Each of the ${stats?.count ?? 0} screenshots is re-encoded when that makes it at least 10% smaller, and the original is replaced. Screenshots that cannot be made smaller are left alone. This cannot be undone, so export a backup first if you want to keep the originals.`}
+        confirmLabel="Optimize"
+        destructive={false}
+        failureAction="optimizing the screenshots"
+        onCancel={() => setConfirm(false)}
+        onConfirm={async () => {
+          setConfirm(false);
+          setReport(null);
+          setProgress({ done: 0, total: stats?.count ?? 0 });
+          try {
+            setReport(await optimizeScreenshots(setProgress));
+          } finally {
+            setProgress(null);
+          }
+        }}
+      />
+    </Block>
+  );
+}
+
+function StorageBlock() {
+  const [status, setStatus] = React.useState<StorageStatus | null>(null);
+  const [denied, setDenied] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void getStorageStatus().then((s) => {
+      if (!cancelled) setStatus(s);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function protect() {
+    setBusy(true);
+    setDenied(false);
+    try {
+      const granted = await requestPersistentStorage({ force: true });
+      setDenied(!granted);
+      setStatus(await getStorageStatus());
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Block title="Browser storage">
+      {!status ? (
+        <p className="text-sm text-muted-foreground">Checking...</p>
+      ) : !status.supported ? (
+        <p className="text-sm text-muted-foreground">
+          This browser does not report whether storage is protected. Export a JSON backup or a session file regularly.
+        </p>
+      ) : (
+        <>
+          <p className="flex flex-wrap items-center gap-2 text-sm" role="status">
+            <Badge tone={status.persisted ? "pos" : "warn"}>
+              {status.persisted && <ShieldCheck className="size-3" aria-hidden="true" />}
+              {status.persisted ? "Protected" : "Not protected"}
+            </Badge>
+            <span className="text-muted-foreground">
+              {status.persisted
+                ? "The browser will not delete this data to free disk space."
+                : "If the disk gets full, the browser may delete this data without asking."}
+            </span>
+          </p>
+          {status.usage !== undefined && (
+            <p className="text-sm">
+              Space used: {formatBytes(status.usage)}
+              {status.quota ? ` of about ${formatBytes(status.quota)} available to this site` : ""}.
+            </p>
+          )}
+          {!status.persisted && (
+            <div>
+              <Button variant="outline" disabled={busy} onClick={() => void protect()}>
+                <ShieldCheck data-icon="inline-start" />
+                {busy ? "Asking the browser..." : "Protect storage"}
+              </Button>
+            </div>
+          )}
+          {denied && (
+            <p role="alert" className="text-sm text-muted-foreground">
+              The browser did not grant it. Some browsers only protect sites you visit often or have installed. Keep exporting backups.
+            </p>
+          )}
+        </>
+      )}
     </Block>
   );
 }

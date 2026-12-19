@@ -1,8 +1,8 @@
 # Trading Journal
 
-A local-first web app for logging manual futures backtests and forward tests trade by trade and analyzing them: equity, expectancy, breakdowns, Monte Carlo, a stop/target optimizer, a prop-firm evaluation simulator, and a Compare page that checks whether a forward test matches its backtested edge. No account, no server, no network calls.
+A local-first web app for logging manual futures backtests and forward tests trade by trade and analyzing them: equity, expectancy, breakdowns, Monte Carlo, a stop/target optimizer, a prop-firm evaluation simulator, and a Compare page that checks whether a forward test matches its backtested edge. No account, no server, no network calls (the only request the app makes is for its own files, including the RAR reader below, from the same origin).
 
-> **Your data lives in this browser's IndexedDB.** Clearing site data, using a private window or switching browser profile removes it. Export a JSON backup regularly from **Settings > Data**.
+> **Your data lives in this browser's IndexedDB.** Clearing site data, using a private window or switching browser profile removes it. Export a JSON backup regularly from **Settings > Data**, and use **Protect storage** there so the browser does not delete it when the disk is full.
 
 ## Run it
 
@@ -19,7 +19,7 @@ Requires Node 20.9 or newer. Next.js 16 (App Router, Turbopack), TypeScript stri
 ## Feature tour
 
 - **Dashboard** headline KPIs, equity and drawdown, recent trades, sessions summary, with an All / Backtest / Forward toggle (`?type=`). The empty state offers demo data.
-- **Sessions** one session is one strategy test, either a **backtest** or a **forward test** (see below): rules, checklist, instruments, risk model (fixed dollar, percent of equity, fixed contracts), costs, optional prop rules. Duplicate, archive, delete (cascades to trades and screenshots).
+- **Sessions** (with a **Sessions manager** to move sessions between computers, see below) one session is one strategy test, either a **backtest** or a **forward test** (see below): rules, checklist, instruments, risk model (fixed dollar, percent of equity, fixed contracts), costs, optional prop rules. Duplicate, archive, delete (cascades to trades and screenshots).
 - **Trade form** ten collapsible sections, a live preview (risk, R:R, suggested size, P&L, R, MAE/MFE) and a price ladder. `Ctrl+Enter` saves, `Ctrl+Shift+Enter` saves and starts the next trade. Paste or drop screenshots. In Exits, the "Stopped out" and "Target hit" buttons fill a single full-size exit leg at the stop or take profit (disabled until that price and the contracts are set).
 - **Trade detail** price ladder, execution, excursion, context, review, screenshot gallery with lightbox, previous/next.
 - **Session detail** KPI strip and tabs: sortable trades table (column picker, bulk delete), session-scoped Analytics and Charts, rules and notes.
@@ -27,7 +27,7 @@ Requires Node 20.9 or newer. Next.js 16 (App Router, Turbopack), TypeScript stri
 - **Compare** per strategy, backtest versus forward side by side in R, with a verdict, a confidence interval, two charts and a per-setup table (see below).
 - **Charts** 20 charts, each with a table view, expand and a "how to read" note.
 - **Gallery** screenshot cards (price ladder when a trade has no screenshot) with tabs All, Winners, Losers, the same URL filters as Analytics, lazy thumbnails and a Show more button past 60 cards.
-- **Settings** 31 CME instrument presets (editable commissions) plus custom instruments, defaults, JSON backup (merge or replace), CSV export and import with a per-row error report, demo data, danger zone.
+- **Settings** 31 CME instrument presets (editable commissions) plus custom instruments, defaults, JSON backup (merge or replace), screenshot optimizer, storage protection, CSV export and import with a per-row error report, demo data, danger zone.
 
 ## Conventions
 
@@ -78,7 +78,32 @@ Every failure is explained in a dialog instead of a console message or a blank s
 
 Forms covered: new/edit/close trade, quick log, new/edit session, Settings instrument commissions, custom-instrument form, Settings defaults, CSV import, backup import, delete-everything confirmation.
 
-Async actions covered: saving, closing, duplicating and deleting trades (single and bulk), adding, removing and staging screenshots, saving, duplicating, archiving, restoring and deleting sessions, editing instruments and settings, backup export and import (merge and replace), CSV export, template download and import, demo data load and removal, and wiping all data. Confirmations use a styled dialog; the app never calls `window.alert`, `confirm` or `prompt`.
+Async actions covered: saving, closing, duplicating and deleting trades (single and bulk), adding, removing and staging screenshots, saving, duplicating, archiving, restoring and deleting sessions, editing instruments and settings, backup export and import (merge and replace), session file export and import, screenshot optimizing, CSV export, template download and import, demo data load and removal, and wiping all data. Confirmations use a styled dialog; the app never calls `window.alert`, `confirm` or `prompt`.
+
+## Working on two computers
+
+The journal has no server, so each computer keeps its own data. Move sessions between them with a file, then keep both in sync by repeating the same steps in either direction. The product contract is in [docs/SPEC-v6.md](docs/SPEC-v6.md).
+
+1. **Export.** On the first computer open **Sessions > Sessions manager**, tick one or more sessions and press **Export selected**. You get one ZIP with the sessions, their trades, the custom instruments they use and every screenshot (a single row also has an **Export** button). App settings are not included; they belong to each computer.
+2. **Copy** the ZIP to the other computer (USB drive, cloud folder, chat). A **RAR** made with WinRAR from the same files, or from the extracted folder, also works. The app reads RAR files but cannot create them.
+3. **Import.** On the second computer open **Sessions manager** and drop the file on it (or press **Choose file**). The type is detected from the file itself, not its extension. A JSON backup also works.
+4. **Review the preview.** For each session it shows whether it is new or already here and how many trades and screenshots would be added, updated, left alone because this computer has a newer copy, or are only on this computer. Nothing changes until you press **Import**, and the import is all-or-nothing.
+5. **Pick how to import** each session that already exists:
+   - **Merge** (default): the newest version of every record wins, record by record, by its last-changed time. A trade you closed on the other computer replaces the open copy here; a trade you edited here after the export is kept. Merge never deletes anything.
+   - **Replace**: the session ends up exactly as in the file. Trades and screenshots that exist only on this computer are deleted, which is how a deletion made on the other computer reaches this one. The preview shows how many will go, and **Import** asks once more before it deletes.
+
+Details worth knowing:
+
+- Trade numbers are per session. A trade that exists on both computers takes the higher of its two numbers. If different trades end up with the same number, the one created first keeps it and the others move to the next free numbers after the highest one. Only the number changes (never the edit date), and after importing in both directions both computers have the same numbers. Replace takes the numbers from the file.
+- Replace can delete trades and screenshots that are not in the file, and can overwrite versions that are newer on this computer. Both are shown in the preview and in a second confirmation.
+- Records never move: a trade that already exists in another session, or a screenshot that already exists on another trade, is skipped with a warning. A screenshot whose data is damaged in the ZIP is skipped with a warning and your local copy is kept.
+- Screenshots keep a last-changed time of their own (caption and entry/result tag), so an edited caption travels too.
+- Custom instruments in the file are added when missing; the ones you already have are kept.
+- A screenshot that is listed but missing from the archive, or is not an image, or is over 15 MB, is skipped with a warning and its trade is still imported.
+- If the ZIP was extracted and compressed again with the files inside a folder, it still works. Password-protected archives, files from a newer version of the app and damaged files are explained in a dialog and nothing is imported.
+- The RAR reader (node-unrar-js, MIT) is loaded only when a RAR is dropped. Its WebAssembly file is a same-origin copy in `public/vendor/unrar.wasm`, with its license beside it; copy it again from `node_modules/node-unrar-js/esm/js/unrar.wasm` when you upgrade the package (a test checks they match).
+
+**Smaller screenshots.** Every screenshot is compressed when it is saved. GIF, SVG, animated PNG or WebP, and any WebP whose longest side is 2560 px or less are kept as they are (so nothing is re-encoded twice). Anything longer than 2560 px is scaled down. Everything else is encoded twice as WebP, lossless and quality 0.9 (for many charts the lossless one is bigger than the PNG); the lossless one is used when it is at most 25% larger than the quality 0.9 one, otherwise the quality 0.9 one. The original is kept unless the result is at least 10% smaller, and any failure also keeps the original, so saving never fails because of compression. **Settings > Data > Screenshots** applies the same rule to the screenshots you already have (after a confirmation, one image at a time). **Settings > Data > Browser storage** shows whether the browser protects your data from being deleted, the space used, and a **Protect storage** button when it does not.
 
 ## Metrics glossary
 
@@ -124,13 +149,13 @@ src/
   components/ui/       shadcn base-ui button, own native controls, dialog, tabs
   modules/<feature>/   domain (pure TypeScript, tested) / infrastructure (Dexie) / ui
   shared/              db, formatting, stats, PRNG, primitives
-docs/SPEC.md           the product contract (plus SPEC-v2.md to SPEC-v5.md deltas)
+docs/SPEC.md           the product contract (plus SPEC-v2.md to SPEC-v6.md deltas)
 ```
 
 Domain code has no React, Dexie or `window` access and never calls `Date.now()`, which keeps calculations deterministic and unit-testable.
 
 ## Limitations
 
-- Single device, single browser profile. Use JSON export to move data.
-- Screenshots are stored as blobs, so large galleries enlarge the backup file.
+- Single device, single browser profile. Use session files or a JSON backup to move data, see *Working on two computers*. There is no automatic sync, and a deletion only travels with **Replace**.
+- Screenshots are stored as blobs, so large galleries enlarge the backup file (the JSON backup stores them as base64; a session ZIP stores them as they are).
 - The optimizer and efficiency metrics need MAE/MFE prices; trades without them are skipped for those views.

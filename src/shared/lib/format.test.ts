@@ -8,6 +8,7 @@ import {
   formatR,
   formatRatio,
   formatTicks,
+  formatBytes,
 } from "./format";
 
 describe("format", () => {
@@ -57,5 +58,18 @@ describe("format", () => {
     expect(formatDuration(120)).toBe("2h");
     expect(formatDuration(1500)).toBe("1d 1h");
     expect(formatDuration(null)).toBe("—");
+  });
+});
+
+describe("formatBytes", () => {
+  it("uses binary units with trimmed decimals", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(812)).toBe("812 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(1024 * 100)).toBe("100 KB");
+    expect(formatBytes(12 * 1024 * 1024)).toBe("12 MB");
+    expect(formatBytes(1.25 * 1024 ** 3)).toBe("1.25 GB");
+    expect(formatBytes(null)).toBe("—");
+    expect(formatBytes(-1)).toBe("—");
   });
 });

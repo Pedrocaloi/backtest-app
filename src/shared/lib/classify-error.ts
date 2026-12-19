@@ -1,6 +1,6 @@
-import { ImageRejectedError, InvalidBackupError, RecordNotFoundError, type RecordKind } from "./app-errors";
+import { ImageRejectedError, InvalidBackupError, RecordNotFoundError, SessionFileError, type RecordKind, type SessionFileProblem } from "./app-errors";
 
-export type ErrorKind = "quota" | "database" | "not-found" | "invalid-backup" | "not-image" | "image-too-large" | "unknown";
+export type ErrorKind = "quota" | "database" | "not-found" | "invalid-backup" | "session-file" | "not-image" | "image-too-large" | "unknown";
 
 export interface TechnicalDetails {
   name: string;
@@ -85,6 +85,39 @@ const ENTITY_SENTENCE: Record<RecordKind, string> = {
   instrument: "This instrument no longer exists. It may have been deleted in another tab.",
 };
 
+const SESSION_FILE_COPY: Record<SessionFileProblem, { title: string; message: string; advice: string }> = {
+  "not-archive": {
+    title: "This is not a session file",
+    message: "The file is not a ZIP or RAR archive, or a JSON backup of this app.",
+    advice: "Pick a ZIP exported from Sessions > Sessions manager (or a RAR made from one). Nothing was imported or changed.",
+  },
+  damaged: {
+    title: "The file is damaged",
+    message: "The archive could not be read. It may be incomplete or corrupted.",
+    advice: "Copy the file again from the other computer (check that the copy finished) or export it again. Nothing was imported or changed.",
+  },
+  password: {
+    title: "The file is password-protected",
+    message: "The archive is encrypted, so it cannot be read.",
+    advice: "Create the archive again without a password, then drop it here. Nothing was imported or changed.",
+  },
+  "no-data": {
+    title: "This archive has no session data",
+    message: "The archive does not contain a data.json file.",
+    advice: "Use a file exported from Sessions > Sessions manager. If you compressed it again, keep data.json and the images folder together. Nothing was imported or changed.",
+  },
+  "newer-version": {
+    title: "The file comes from a newer version",
+    message: "This file was made by a newer version of the app, so it cannot be read safely.",
+    advice: "Update the app on this computer to the same version as the other one, then try again. Nothing was imported or changed.",
+  },
+  "invalid-data": {
+    title: "The session data is not valid",
+    message: "The file does not contain valid session data.",
+    advice: "Export the sessions again from the other computer. Nothing was imported or changed.",
+  },
+};
+
 /**
  * Turns anything that was thrown into dialog copy. Pure: no logging, no DOM.
  * `action` is a gerund phrase ("saving the trade") used only by the generic fallback.
@@ -113,6 +146,10 @@ export function classifyError(error: unknown, opts: { action?: string } = {}): C
       advice: "Pick a file exported from Settings > Data > Export backup. Nothing was imported or changed.",
       technical,
     };
+  }
+
+  if (error instanceof SessionFileError) {
+    return { kind: "session-file", ...SESSION_FILE_COPY[error.code], detail: error.problem, technical };
   }
 
   if (error instanceof RecordNotFoundError) {

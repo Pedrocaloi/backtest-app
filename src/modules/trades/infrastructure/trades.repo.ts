@@ -5,6 +5,7 @@ import { db } from "@/shared/db/db";
 import { RecordNotFoundError } from "@/shared/lib/app-errors";
 import { newId, nowIso } from "@/shared/lib/id";
 import { assertAttachable } from "../domain/image-rules";
+import { compressImage } from "./image-compress";
 import { applyPlanOnSave } from "../domain/plan";
 import { coverOf } from "../domain/screenshots";
 import type { Attachment, AttachmentStage, Trade } from "../domain/types";
@@ -95,13 +96,20 @@ export async function deleteTrades(ids: string[]): Promise<void> {
   });
 }
 
-/** Stores a screenshot. Throws ImageRejectedError for a non-image or an image over 15 MB, RecordNotFoundError when the trade is gone. */
+/**
+ * Stores a screenshot. The 15 MB limit applies to the original; the image is then compressed (it falls back to the original on any failure).
+ * Throws ImageRejectedError for a non-image or an image over 15 MB, RecordNotFoundError when the trade is gone.
+ */
 export async function addAttachment(tradeId: string, blob: Blob, caption?: string, stage?: AttachmentStage): Promise<Attachment> {
   assertAttachable(blob);
-  if ((await db.trades.where("id").equals(tradeId).count()) === 0) throw new RecordNotFoundError("trade");
-  const att: Attachment = { id: newId(), tradeId, blob, mimeType: blob.type || "image/png", caption, ...(stage ? { stage } : {}), createdAt: nowIso() };
-  await db.attachments.add(att);
-  return att;
+  // Compression is async work outside IndexedDB, so it runs before the transaction opens.
+  const stored = await compressImage(blob);
+  return db.transaction("rw", db.trades, db.attachments, async () => {
+    if ((await db.trades.where("id").equals(tradeId).count()) === 0) throw new RecordNotFoundError("trade");
+    const att: Attachment = { id: newId(), tradeId, blob: stored, mimeType: stored.type || "image/png", caption, ...(stage ? { stage } : {}), createdAt: nowIso() };
+    await db.attachments.add(att);
+    return att;
+  });
 }
 
 export async function removeAttachment(id: string): Promise<void> {
@@ -115,7 +123,7 @@ export async function removeAttachment(id: string): Promise<void> {
 export async function updateAttachmentCaption(id: string, caption: string): Promise<void> {
   await db.transaction("rw", db.attachments, async () => {
     if (!(await db.attachments.get(id))) throw new RecordNotFoundError("screenshot");
-    await db.attachments.update(id, { caption });
+    await db.attachments.update(id, { caption, updatedAt: nowIso() });
   });
 }
 
@@ -123,7 +131,7 @@ export async function updateAttachmentCaption(id: string, caption: string): Prom
 export async function updateAttachmentStage(id: string, stage: AttachmentStage | undefined): Promise<void> {
   await db.transaction("rw", db.attachments, async () => {
     if (!(await db.attachments.get(id))) throw new RecordNotFoundError("screenshot");
-    await db.attachments.update(id, { stage });
+    await db.attachments.update(id, { stage, updatedAt: nowIso() });
   });
 }
 

@@ -19,6 +19,7 @@ export interface AttachmentExport {
   stage?: AttachmentStage;
   dataBase64: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface BackupFile {
@@ -32,7 +33,7 @@ export interface BackupFile {
   attachments: AttachmentExport[];
 }
 
-const instrumentSchema = z.object({
+export const instrumentSchema = z.object({
   symbol: z.string().min(1),
   name: z.string(),
   exchange: z.string(),
@@ -61,6 +62,7 @@ const attachmentSchema = z.object({
   stage: z.enum(["entry", "result"]).optional(),
   dataBase64: z.string(),
   createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
 });
 
 export const backupSchema = z.object({
@@ -82,8 +84,11 @@ export function serializeBackup(backup: BackupFile): string {
   return JSON.stringify(backup);
 }
 
-/** `problem` is the first schema problem in plain English ("Trade 3 · Direction: Pick an option"). */
-export type ParseBackupResult = { ok: true; backup: BackupFile } | { ok: false; error: string; problem?: string };
+/**
+ * `problem` is the first schema problem in plain English ("Trade 3 · Direction: Pick an option").
+ * `code` is "newer-version" when the file was made by a newer version of the app.
+ */
+export type ParseBackupResult = { ok: true; backup: BackupFile } | { ok: false; error: string; problem?: string; code?: "newer-version" };
 
 const COLLECTIONS: Record<string, string> = {
   sessions: "Session",
@@ -118,6 +123,15 @@ export function parseBackup(text: string): ParseBackupResult {
   if (typeof json === "object" && json !== null && (json as { app?: unknown }).app !== BACKUP_APP) {
     return { ok: false, error: `Not a ${BACKUP_APP} backup file.`, problem: "The file does not come from this app." };
   }
+  const version = (json as { version?: unknown } | null)?.version;
+  if (typeof version === "number" && version > BACKUP_VERSION) {
+    return {
+      ok: false,
+      error: `This backup was made by a newer version of the app (file version ${version}).`,
+      problem: `The file format is version ${version}; this app reads up to version ${BACKUP_VERSION}.`,
+      code: "newer-version",
+    };
+  }
   const r = backupSchema.safeParse(json);
   if (!r.success) {
     const issue = r.error.issues[0];
@@ -129,43 +143,6 @@ export function parseBackup(text: string): ParseBackupResult {
     };
   }
   return { ok: true, backup: r.data as BackupFile };
-}
-
-export interface ExistingIds {
-  sessionIds: ReadonlySet<string>;
-  tradeIds: ReadonlySet<string>;
-  attachmentIds: ReadonlySet<string>;
-  instrumentSymbols: ReadonlySet<string>;
-}
-
-export interface MergePlan {
-  sessions: BacktestSession[];
-  trades: Trade[];
-  attachments: AttachmentExport[];
-  customInstruments: InstrumentSpec[];
-  skipped: { sessions: number; trades: number; attachments: number; customInstruments: number };
-}
-
-/** Merge mode: add only records whose ids do not exist yet. Trades of skipped sessions are still added when their session exists. */
-export function planMerge(existing: ExistingIds, backup: BackupFile): MergePlan {
-  const sessions = backup.sessions.filter((s) => !existing.sessionIds.has(s.id));
-  const knownSessions = new Set([...existing.sessionIds, ...sessions.map((s) => s.id)]);
-  const trades = backup.trades.filter((t) => !existing.tradeIds.has(t.id) && knownSessions.has(t.sessionId));
-  const tradeIds = new Set([...existing.tradeIds, ...trades.map((t) => t.id)]);
-  const attachments = backup.attachments.filter((a) => !existing.attachmentIds.has(a.id) && tradeIds.has(a.tradeId));
-  const customInstruments = backup.customInstruments.filter((i) => !existing.instrumentSymbols.has(i.symbol));
-  return {
-    sessions,
-    trades,
-    attachments,
-    customInstruments,
-    skipped: {
-      sessions: backup.sessions.length - sessions.length,
-      trades: backup.trades.length - trades.length,
-      attachments: backup.attachments.length - attachments.length,
-      customInstruments: backup.customInstruments.length - customInstruments.length,
-    },
-  };
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

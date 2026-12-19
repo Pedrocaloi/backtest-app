@@ -178,4 +178,6 @@ export interface Attachment {
   caption?: string;
   stage?: AttachmentStage;
   createdAt: string;
+  /** Set when the caption or the stage changes; used to pick the newest copy when files are merged. Compare `updatedAt ?? createdAt`. */
+  updatedAt?: string;
 }

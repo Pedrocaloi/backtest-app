@@ -4,20 +4,14 @@ import { db } from "@/shared/db/db";
 import { newId, nowIso, todayLocalDate } from "@/shared/lib/id";
 import { resolveInstruments } from "@/modules/instruments/domain/instruments";
 import type { BacktestSession } from "@/modules/sessions/domain/types";
-import type { Attachment } from "@/modules/trades/domain/types";
-import {
-  base64ToBytes,
-  buildBackup,
-  bytesToBase64,
-  planMerge,
-  serializeBackup,
-  type AttachmentExport,
-  type BackupFile,
-  type MergePlan,
-} from "../domain/backup";
+import { requestPersistentStorage } from "@/shared/lib/storage-persistence";
+import { buildBackup, bytesToBase64, serializeBackup, type AttachmentExport, type BackupFile } from "../domain/backup";
+import type { PlanTotals } from "../domain/merge";
 import { parseTradesCsv, type CsvImportResult } from "../domain/csv";
 import { generateDemoData, isDemoSession } from "../domain/demo";
 import { nextTradeNumber } from "@/modules/trades/infrastructure/trades.repo";
+import { backupToBundle } from "./session-archive";
+import { applyBundle } from "./session-transfer";
 
 export async function exportBackupJson(): Promise<string> {
   const [sessions, trades, customInstruments, settings, attachments] = await Promise.all([
@@ -36,6 +30,7 @@ export async function exportBackupJson(): Promise<string> {
       caption: a.caption,
       ...(a.stage ? { stage: a.stage } : {}),
       createdAt: a.createdAt,
+      ...(a.updatedAt ? { updatedAt: a.updatedAt } : {}),
       dataBase64: bytesToBase64(new Uint8Array(await a.blob.arrayBuffer())),
     });
   }
@@ -44,61 +39,28 @@ export async function exportBackupJson(): Promise<string> {
   );
 }
 
-function toAttachment(a: AttachmentExport): Attachment {
-  const bytes = base64ToBytes(a.dataBase64);
-  return {
-    id: a.id,
-    tradeId: a.tradeId,
-    blob: new Blob([bytes.buffer as ArrayBuffer], { type: a.mimeType }),
-    mimeType: a.mimeType,
-    caption: a.caption,
-    ...(a.stage ? { stage: a.stage } : {}),
-    createdAt: a.createdAt ?? nowIso(),
-  };
-}
-
 export interface ImportSummary {
   mode: "merge" | "replace";
-  added: { sessions: number; trades: number; attachments: number; customInstruments: number };
-  skipped: MergePlan["skipped"];
+  totals: PlanTotals;
+  warnings: string[];
 }
 
+/**
+ * Merge: the newest version of each record wins and nothing is deleted (see planMerge). Replace: everything stored is
+ * erased first. Images are turned into blobs before the transaction opens.
+ */
 export async function importBackup(backup: BackupFile, mode: "merge" | "replace"): Promise<ImportSummary> {
-  return db.transaction("rw", [db.sessions, db.trades, db.attachments, db.instruments, db.settings], async () => {
+  const bundle = backupToBundle(backup);
+  const summary = await db.transaction("rw", [db.sessions, db.trades, db.attachments, db.instruments, db.settings], async () => {
     if (mode === "replace") {
       await Promise.all([db.sessions.clear(), db.trades.clear(), db.attachments.clear(), db.instruments.clear(), db.settings.clear()]);
     }
-    const [sessionIds, tradeIds, attachmentIds, symbols] = await Promise.all([
-      db.sessions.toCollection().primaryKeys(),
-      db.trades.toCollection().primaryKeys(),
-      db.attachments.toCollection().primaryKeys(),
-      db.instruments.toCollection().primaryKeys(),
-    ]);
-    const plan = planMerge(
-      {
-        sessionIds: new Set(sessionIds as string[]),
-        tradeIds: new Set(tradeIds as string[]),
-        attachmentIds: new Set(attachmentIds as string[]),
-        instrumentSymbols: new Set(symbols as string[]),
-      },
-      backup,
-    );
-    await db.sessions.bulkAdd(plan.sessions);
-    await db.trades.bulkAdd(plan.trades);
-    await db.attachments.bulkAdd(plan.attachments.map(toAttachment));
-    await db.instruments.bulkPut(plan.customInstruments);
+    const outcome = await applyBundle(bundle);
     if (backup.settings && (mode === "replace" || !(await db.settings.get("app")))) await db.settings.put(backup.settings);
-    return {
-      mode,
-      added: {
-        sessions: plan.sessions.length,
-        trades: plan.trades.length,
-        attachments: plan.attachments.length,
-        customInstruments: plan.customInstruments.length,
-      },
-      skipped: plan.skipped,
-    };
+    return { mode, ...outcome };
   });
+  void requestPersistentStorage();
+  return summary;
 }
 
 export async function wipeEverything(): Promise<void> {

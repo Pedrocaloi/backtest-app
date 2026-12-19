@@ -8,8 +8,8 @@ import { TabBar } from "@/components/ui/tabs";
 import { applyFilters, type AnalyticsFilters } from "@/modules/analytics/domain/filters";
 import type { AnalyzedTrade } from "@/modules/analytics/domain/analyzed";
 import { FilterBar } from "@/modules/analytics/ui/filter-bar";
+import { AnalysisEmptyState } from "@/modules/analytics/ui/scope-empty-state";
 import { useAnalysisData } from "@/modules/analytics/ui/use-analysis-data";
-import { NoTradesState } from "@/modules/data-transfer/ui/demo-actions";
 import { formatCurrency, formatR } from "@/shared/lib/format";
 import { DirectionLabel, OutcomeBadge, PageSkeleton, Signed } from "@/shared/ui/primitives";
 import { optionLabel } from "@/modules/trades/domain/constants";
@@ -136,13 +136,13 @@ export function GalleryView({ filters, onChange }: { filters: AnalyticsFilters; 
   const visible = React.useMemo(() => (tab === "all" ? newestFirst : newestFirst.filter((r) => r.m.outcome === tab)), [newestFirst, tab]);
 
   if (data.loading) return <PageSkeleton />;
-  if (data.analyzed.length === 0) return <NoTradesState hasSessions={data.sessions.length > 0} />;
+  if (data.analyzed.length === 0) return <AnalysisEmptyState data={data} />;
 
   const page = visible.slice(0, shown);
 
   return (
     <div className="flex flex-col gap-4">
-      <FilterBar filters={filters} onChange={onChange} sessions={data.sessions} rows={data.analyzed} matched={filtered.length} />
+      <FilterBar filters={filters} onChange={onChange} rows={data.analyzed} matched={filtered.length} />
       <TabBar<GalleryTab>
         label="Outcome"
         value={tab}
@@ -157,7 +157,7 @@ export function GalleryView({ filters, onChange }: { filters: AnalyticsFilters; 
         ]}
       />
       {visible.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No trades match these filters. Widen the date range or reset the filters.</p>
+        <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No trades in the sessions shown match these filters. Widen the date range, reset the filters, or change the sessions shown.</p>
       ) : (
         <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">

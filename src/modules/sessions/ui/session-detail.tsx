@@ -17,6 +17,8 @@ import { AnalyticsView, Section } from "@/modules/analytics/ui/analytics-view";
 import { DisciplineKpis } from "@/modules/analytics/ui/discipline-section";
 import { computeDiscipline } from "@/modules/analytics/domain/discipline";
 import { ChartsView } from "@/modules/charts/ui/charts-view";
+import { isMockSession } from "@/modules/data-scope/domain/mock-session";
+import { MockBadge } from "@/modules/data-scope/ui/mock-ui";
 import { OpenTradesPanel } from "@/modules/trades/ui/open-trades-panel";
 import { TradesTable } from "@/modules/trades/ui/trades-table";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
@@ -72,7 +74,7 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
           <span className="flex flex-wrap items-center gap-2">
             {session.name} <Badge tone={statusTone(session.status)}>{SESSION_STATUS_LABELS[session.status]}</Badge>
             <SessionKindBadge session={session} />
-            {session.isDemo && <Badge tone="info">Demo</Badge>}
+            {isMockSession(session) && <MockBadge />}
           </span>
         }
         description={`${session.strategyName}${session.strategyVersion ? ` ${session.strategyVersion}` : ""} · ${session.instruments.join(", ")}${crossPairLabel(session) ? ` (${crossPairLabel(session)})` : ""} · ${trades.length} trades${open > 0 ? ` (${open} open)` : ""}${forwardLine(session)}`}

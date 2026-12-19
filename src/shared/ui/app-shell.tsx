@@ -9,6 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/controls";
 import { cn } from "@/lib/utils";
+import { isMockSession } from "@/modules/data-scope/domain/mock-session";
+import { HiddenMockState } from "@/modules/data-scope/ui/mock-ui";
+import { useDataScope } from "@/modules/data-scope/ui/use-data-scope";
 import { logTradeHref } from "@/modules/sessions/domain/types";
 import { useSessions } from "@/modules/sessions/infrastructure/sessions.repo";
 import { FailureProvider, UnhandledRejectionGuard } from "./failure-dialog";
@@ -53,11 +56,17 @@ function LogTradeButton() {
   const pathname = usePathname();
   const router = useRouter();
   const sessions = useSessions();
+  const { showMock } = useDataScope();
   const [open, setOpen] = React.useState(false);
   const [pick, setPick] = React.useState("");
   const inSession = /^\/sessions\/([^/]+)/.exec(pathname);
   const currentId = inSession && inSession[1] !== "new" ? inSession[1] : null;
-  const active = (sessions ?? []).filter((s) => s.status !== "archived");
+  const notArchived = (sessions ?? []).filter((s) => s.status !== "archived");
+  // Hidden mock sessions are not offered, so a real trade is not logged into demo data by mistake.
+  const active = notArchived.filter((s) => showMock || !isMockSession(s));
+  // Only when every session there is is mock. Real sessions that are archived get the plain "no sessions" text.
+  const onlyHiddenMock = active.length === 0 && (sessions ?? []).length > 0 && (sessions ?? []).every(isMockSession);
+  const chosen = active.some((s) => s.id === pick) ? pick : (active[0]?.id ?? "");
 
   function go(id: string) {
     setOpen(false);
@@ -90,10 +99,14 @@ function LogTradeButton() {
               <Button variant="outline" onClick={() => setOpen(false)}>
                 Cancel
               </Button>
-              <Button disabled={!pick} onClick={() => go(pick)}>
+              <Button disabled={!chosen} onClick={() => go(chosen)}>
                 Continue
               </Button>
             </>
+          ) : onlyHiddenMock ? (
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
           ) : (
             <LinkButton href="/sessions/new" onClick={() => setOpen(false)}>
               Create a session
@@ -102,13 +115,15 @@ function LogTradeButton() {
         }
       >
         {active.length > 0 ? (
-          <Select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Session">
+          <Select value={chosen} onChange={(e) => setPick(e.target.value)} aria-label="Session">
             {active.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
             ))}
           </Select>
+        ) : onlyHiddenMock ? (
+          <HiddenMockState compact onNavigate={() => setOpen(false)} />
         ) : (
           <p className="text-sm text-muted-foreground">You have no sessions yet. Create one first, or load demo data from Settings.</p>
         )}

@@ -4,8 +4,8 @@ import * as React from "react";
 import { applyFilters, type AnalyticsFilters } from "@/modules/analytics/domain/filters";
 import { runMonteCarlo } from "@/modules/analytics/domain/monte-carlo";
 import { FilterBar } from "@/modules/analytics/ui/filter-bar";
+import { AnalysisEmptyState } from "@/modules/analytics/ui/scope-empty-state";
 import { resolveStartingBalance, useAnalysisData } from "@/modules/analytics/ui/use-analysis-data";
-import { NoTradesState } from "@/modules/data-transfer/ui/demo-actions";
 import { PageSkeleton } from "@/shared/ui/primitives";
 import { FanChartCard } from "./fan-chart";
 import {
@@ -43,22 +43,21 @@ export function ChartsView({
   scopeSessionId?: string;
 }) {
   const data = useAnalysisData(scopeSessionId, filters.basis);
-  const effective = React.useMemo<AnalyticsFilters>(() => (scopeSessionId ? { ...filters, sessionIds: [scopeSessionId] } : filters), [filters, scopeSessionId]);
-  const rows = React.useMemo(() => applyFilters(data.analyzed, effective), [data.analyzed, effective]);
-  const startingBalance = resolveStartingBalance(effective, data.sessions, data.settings);
+  const rows = React.useMemo(() => applyFilters(data.analyzed, filters), [data.analyzed, filters]);
+  const startingBalance = resolveStartingBalance(data.sessions, data.settings);
   const mc = React.useMemo(
     () => (rows.length === 0 ? null : runMonteCarlo({ values: rows.map((r) => r.m.netPnl), mode: "dollar", runs: 1000, startingBalance, seed: 42 })),
     [rows, startingBalance],
   );
 
   if (data.loading) return <PageSkeleton />;
-  if (data.analyzed.length === 0) return <NoTradesState hasSessions={data.sessions.length > 0} />;
+  if (data.analyzed.length === 0) return <AnalysisEmptyState data={data} />;
 
   return (
     <div className="flex flex-col gap-4">
-      <FilterBar filters={filters} onChange={onChange} sessions={data.sessions} rows={data.analyzed} matched={rows.length} lockSession={!!scopeSessionId} />
+      <FilterBar filters={filters} onChange={onChange} rows={data.analyzed} matched={rows.length} />
       {rows.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No closed trades match these filters. Widen the date range or reset the filters.</p>
+        <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No closed trades in the sessions shown match these filters. Widen the date range, reset the filters, or change the sessions shown.</p>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           <EquityPair rows={rows} startingBalance={startingBalance} />

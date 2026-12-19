@@ -24,6 +24,7 @@ import {
 import { csvTemplate, tradesToCsv, type CsvImportResult } from "../domain/csv";
 import { CsvReportDialog, type CsvReport } from "./csv-report-dialog";
 import { parseBackup, type BackupFile } from "../domain/backup";
+import { isDemoSession } from "../domain/demo";
 import { describeTotals } from "../domain/merge";
 import {
   exportBackupJson,
@@ -464,7 +465,7 @@ function CsvImportBlock() {
 function DemoBlock() {
   const failure = useFailure();
   const sessions = useSessions();
-  const hasDemo = (sessions ?? []).some((s) => s.isDemo);
+  const hasDemo = (sessions ?? []).some(isDemoSession);
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
   return (

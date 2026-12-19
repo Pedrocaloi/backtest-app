@@ -2,51 +2,32 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Badge, Card } from "@/components/ui/controls";
-import { Segmented } from "@/components/ui/tabs";
 import { DirectionLabel, EmptyState, OutcomeBadge, PageHeader, PageSkeleton, Signed, StatTile } from "@/shared/ui/primitives";
 import { LinkButton } from "@/shared/ui/link-button";
 import { formatCurrency, formatPercent, formatR, formatRatio } from "@/shared/lib/format";
-import { EMPTY_FILTERS, applyFilters, sessionTypeFromParam, type SessionTypeFilter } from "@/modules/analytics/domain/filters";
 import { computeMetrics } from "@/modules/analytics/domain/metrics";
-import { SESSION_TYPE_OPTIONS } from "@/modules/analytics/ui/filter-bar";
+import { AnalysisEmptyState, showAllSessions } from "@/modules/analytics/ui/scope-empty-state";
 import { resolveStartingBalance, useAnalysisData } from "@/modules/analytics/ui/use-analysis-data";
 import { EquityPair } from "@/modules/charts/ui/performance-charts";
+import { isMockSession } from "@/modules/data-scope/domain/mock-session";
+import { DataScopeBar } from "@/modules/data-scope/ui/data-scope-bar";
+import { HiddenMockState, MockBadge } from "@/modules/data-scope/ui/mock-ui";
 import { LoadDemoButton } from "@/modules/data-transfer/ui/demo-actions";
-import { SESSION_STATUS_LABELS, crossPairLabel, sessionKind } from "@/modules/sessions/domain/types";
+import { SESSION_STATUS_LABELS, crossPairLabel } from "@/modules/sessions/domain/types";
 import { SessionKindBadge, statusTone } from "@/modules/sessions/ui/sessions-list";
 import { useTrades } from "@/modules/trades/infrastructure/trades.repo";
+import { isOpenTrade } from "@/modules/trades/domain/plan";
 import { OpenTradesPanel } from "@/modules/trades/ui/open-trades-panel";
 import { formatMarketTimeDisplay } from "@/modules/trades/ui/trade-detail";
 
 export function DashboardView() {
-  const raw = useAnalysisData();
+  const data = useAnalysisData();
   const allTrades = useTrades();
-  const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
-  const sessionType = sessionTypeFromParam(params.get("type"));
-  const setSessionType = (v: SessionTypeFilter) => {
-    const next = new URLSearchParams(params.toString());
-    if (v === "all") next.delete("type");
-    else next.set("type", v);
-    const qs = next.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  };
-  // The session type toggle narrows sessions and trades alike; every number below reads the narrowed set.
-  const data = React.useMemo(
-    () => ({
-      ...raw,
-      sessions: raw.sessions.filter((s) => sessionType === "all" || sessionKind(s) === sessionType),
-      analyzed: applyFilters(raw.analyzed, { ...EMPTY_FILTERS, sessionType }),
-    }),
-    [raw, sessionType],
-  );
-  const mixed = sessionType === "all" && raw.sessions.some((s) => sessionKind(s) === "forward") && raw.sessions.some((s) => sessionKind(s) === "backtest");
 
-  const startingBalance = resolveStartingBalance({ sessionIds: [] }, data.sessions, data.settings);
+  const startingBalance = resolveStartingBalance(data.sessions, data.settings);
   const metrics = React.useMemo(() => computeMetrics(data.analyzed, { startingBalance }), [data.analyzed, startingBalance]);
   const recent = React.useMemo(() => [...data.analyzed].sort((a, b) => b.trade.entryTime.localeCompare(a.trade.entryTime) || b.trade.tradeNumber - a.trade.tradeNumber).slice(0, 10), [data.analyzed]);
   const perSession = React.useMemo(
@@ -60,7 +41,8 @@ export function DashboardView() {
 
   if (data.loading || !allTrades) return <PageSkeleton />;
 
-  if (raw.sessions.length === 0) {
+  const allSessions = data.scope?.allSessions ?? [];
+  if (allSessions.length === 0) {
     return (
       <div>
         <PageHeader title="Dashboard" description="A local-first journal for manual futures backtests and forward tests." />
@@ -81,10 +63,23 @@ export function DashboardView() {
     );
   }
 
+  if (data.scope?.resolved.onlyHiddenMock) {
+    return (
+      <div>
+        <PageHeader title="Dashboard" description="A local-first journal for manual futures backtests and forward tests." />
+        <DataScopeBar />
+        <HiddenMockState widen />
+      </div>
+    );
+  }
+
   const hasClosed = metrics.n > 0;
-  // Open trades follow the session type toggle, like every other number on this page.
+  // Open trades follow the data scope, like every other number on this page.
   const sessionIds = new Set(data.sessions.map((s) => s.id));
   const tradesInView = allTrades.filter((t) => sessionIds.has(t.sessionId));
+  // Open trades in real sessions the scope leaves out are easy to miss, so say so.
+  const realOutside = new Set(allSessions.filter((s) => !sessionIds.has(s.id) && !isMockSession(s)).map((s) => s.id));
+  const openOutside = allTrades.filter((t) => realOutside.has(t.sessionId) && isOpenTrade(t)).length;
 
   return (
     <div className="flex flex-col gap-4">
@@ -98,15 +93,15 @@ export function DashboardView() {
           </LinkButton>
         }
       />
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-xs font-medium text-muted-foreground">Session type</span>
-        <Segmented<SessionTypeFilter> label="Session type" value={sessionType} onChange={setSessionType} options={SESSION_TYPE_OPTIONS} />
-        {mixed && (
-          <p role="note" className="text-xs text-muted-foreground">
-            Mixing backtest and forward results. Filter by type to separate them.
-          </p>
-        )}
-      </div>
+      <DataScopeBar className="mb-0" />
+      {openOutside > 0 && (
+        <p role="note" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm">
+          {openOutside} open trade{openOutside === 1 ? "" : "s"} in sessions that are not shown.
+          <Button variant="outline" size="sm" onClick={showAllSessions}>
+            Show all sessions
+          </Button>
+        </p>
+      )}
       <OpenTradesPanel trades={tradesInView} sessions={data.sessions} showSession />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatTile size="lg" label="Net P&L" value={hasClosed ? <Signed value={metrics.netPnl} format={(v) => formatCurrency(v)} /> : "—"} note={hasClosed ? `Return ${formatPercent(metrics.returnPct, 1, true)}` : undefined} />
@@ -122,7 +117,10 @@ export function DashboardView() {
           <EquityPair rows={data.analyzed} startingBalance={startingBalance} />
         </div>
       ) : (
-        <EmptyState title="No closed trades yet" description="Log a trade with exits that add up to the position size and the equity curve will appear here." actions={<LoadDemoButton />} />
+        <AnalysisEmptyState
+          data={data}
+          fallback={<EmptyState title="No closed trades yet" description="Log a trade with exits that add up to the position size and the equity curve will appear here." actions={<LoadDemoButton />} />}
+        />
       )}
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -191,6 +189,7 @@ export function DashboardView() {
                   </Link>
                   <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <SessionKindBadge session={session} />
+                    {isMockSession(session) && <MockBadge />}
                     <Badge tone={statusTone(session.status)}>{SESSION_STATUS_LABELS[session.status]}</Badge>
                     {count} trades
                     {crossPairLabel(session) && <span>· {crossPairLabel(session)}</span>}

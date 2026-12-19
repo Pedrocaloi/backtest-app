@@ -3,6 +3,7 @@
 import * as React from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { GitCompareArrows, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Badge, Card, Label, Select } from "@/components/ui/controls";
 import { cn } from "@/lib/utils";
 import { EmptyState, PageSkeleton } from "@/shared/ui/primitives";
@@ -16,9 +17,11 @@ import {
   type VerdictKind,
 } from "@/modules/analytics/domain/compare";
 import { R_BINS, rBinLabel } from "@/modules/analytics/domain/r-histogram";
+import { showAllSessions } from "@/modules/analytics/ui/scope-empty-state";
 import { useAnalysisData } from "@/modules/analytics/ui/use-analysis-data";
 import { ChartCard } from "@/modules/charts/ui/chart-card";
 import { ChartLegend, GroupedBarsChart, LinesChart, SERIES } from "@/modules/charts/ui/chart-kit";
+import { HiddenMockState, ShowMockButton } from "@/modules/data-scope/ui/mock-ui";
 import { LoadDemoButton } from "@/modules/data-transfer/ui/demo-actions";
 
 const BACKTEST_COLOR = SERIES[0];
@@ -287,9 +290,34 @@ export function CompareView() {
     [data.analyzed, data.sessions, selected],
   );
 
+  /** Where a pair exists when the scope has none: in another session that is allowed, or only in hidden mock data. */
+  const pairElsewhere = React.useMemo(() => {
+    const scope = data.scope;
+    if (!scope || options.length > 0) return null;
+    const allowed = new Set(scope.resolved.eligible.map((s) => s.id));
+    if (comparableStrategies(scope.allAnalyzed.filter((r) => allowed.has(r.trade.sessionId)), scope.allSessions).length > 0) return "other-sessions";
+    return comparableStrategies(scope.allAnalyzed, scope.allSessions).length > 0 ? "mock-only" : null;
+  }, [data.scope, options.length]);
+
   if (data.loading) return <PageSkeleton />;
 
   if (options.length === 0) {
+    if (data.scope?.resolved.onlyHiddenMock) return <HiddenMockState widen />;
+    if (pairElsewhere) {
+      const mockOnly = pairElsewhere === "mock-only";
+      return (
+        <EmptyState
+          icon={<GitCompareArrows className="size-8" aria-hidden="true" />}
+          title="No strategy to compare in the sessions shown"
+          description={
+            mockOnly
+              ? "The only strategy with both a backtest and a forward test is in mock data, which is hidden."
+              : "A strategy with both a backtest and a forward test exists in other sessions. Show them to compare it."
+          }
+          actions={mockOnly ? <ShowMockButton widen /> : <Button onClick={showAllSessions}>Show all sessions</Button>}
+        />
+      );
+    }
     return (
       <EmptyState
         icon={<GitCompareArrows className="size-8" aria-hidden="true" />}

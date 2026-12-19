@@ -23,6 +23,16 @@ export function useTrades(filter: TradeFilter = {}): Trade[] | undefined {
   );
 }
 
+/** Trade count per session id (open and closed), read from the index. undefined while loading. */
+export function useTradeCounts(): Map<string, number> | undefined {
+  return useLiveQuery(async () => {
+    const counts = new Map<string, number>();
+    const ids = (await db.trades.orderBy("sessionId").uniqueKeys()) as string[];
+    for (const id of ids) counts.set(id, await db.trades.where("sessionId").equals(id).count());
+    return counts;
+  }, []);
+}
+
 /** undefined = loading, null = not found. */
 export function useTrade(id: string | undefined): Trade | null | undefined {
   return useLiveQuery(async () => (id ? ((await db.trades.get(id)) ?? null) : null), [id]);

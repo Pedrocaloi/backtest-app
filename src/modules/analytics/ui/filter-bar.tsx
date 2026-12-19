@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/controls";
 import { MultiSelect } from "@/components/ui/multi-select";
 import { Segmented } from "@/components/ui/tabs";
-import type { BacktestSession } from "@/modules/sessions/domain/types";
 import type { PnlBasis } from "@/modules/trades/domain/trade-math";
 import { MARKET_SESSION_OPTIONS, SETUP_GRADE_OPTIONS } from "@/modules/trades/domain/constants";
 import { addDays } from "@/modules/trades/domain/market-time";
@@ -19,7 +18,6 @@ import {
   filtersToParams,
   isFiltered,
   type AnalyticsFilters,
-  type SessionTypeFilter,
 } from "../domain/filters";
 
 /** Filters stored in the URL search params. Must be rendered under a <Suspense> boundary. */
@@ -44,12 +42,6 @@ const BASIS_OPTIONS: { value: PnlBasis; label: string }[] = [
   { value: "analyzed", label: "Analyzed contract" },
 ];
 
-export const SESSION_TYPE_OPTIONS: { value: SessionTypeFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "backtest", label: "Backtest" },
-  { value: "forward", label: "Forward" },
-];
-
 const PRESETS = [
   { value: "all", label: "All time" },
   { value: "7", label: "Last 7 days" },
@@ -70,24 +62,21 @@ function presetOf(f: AnalyticsFilters): string {
 export function FilterBar({
   filters,
   onChange,
-  sessions,
   rows,
   matched,
-  lockSession,
 }: {
   filters: AnalyticsFilters;
   onChange: (f: AnalyticsFilters) => void;
-  sessions: BacktestSession[];
   /** All analyzed rows (before filtering) used to offer option values. */
   rows: AnalyzedTrade[];
   matched: number;
-  lockSession?: boolean;
 }) {
   const [forceCustom, setForceCustom] = React.useState(false);
-  const symbols = React.useMemo(() => [...new Set(rows.map((r) => r.trade.symbol))].sort(), [rows]);
-  const chartSymbols = React.useMemo(() => [...new Set(rows.map((r) => r.trade.chartSymbol || r.trade.symbol))].sort(), [rows]);
-  const setups = React.useMemo(() => [...new Set(rows.map((r) => r.trade.setup))].sort(), [rows]);
-  const tags = React.useMemo(() => [...new Set(rows.flatMap((r) => r.trade.tags))].sort(), [rows]);
+  // The chosen values stay in the options even when the sessions shown no longer have them, so they can be unticked.
+  const symbols = React.useMemo(() => [...new Set([...rows.map((r) => r.trade.symbol), ...filters.symbols])].sort(), [rows, filters.symbols]);
+  const chartSymbols = React.useMemo(() => [...new Set([...rows.map((r) => r.trade.chartSymbol || r.trade.symbol), ...filters.chartSymbols])].sort(), [rows, filters.chartSymbols]);
+  const setups = React.useMemo(() => [...new Set([...rows.map((r) => r.trade.setup), ...filters.setups])].sort(), [rows, filters.setups]);
+  const tags = React.useMemo(() => [...new Set([...rows.flatMap((r) => r.trade.tags), ...filters.tags])].sort(), [rows, filters.tags]);
   const preset = forceCustom ? "custom" : presetOf(filters);
   const patch = (p: Partial<AnalyticsFilters>) => onChange({ ...filters, ...p });
   const asOptions = (xs: string[]) => xs.map((x) => ({ value: x, label: x }));
@@ -123,9 +112,6 @@ export function FilterBar({
             <Input type="date" aria-label="To trading date" className="w-36" value={filters.dateTo} onChange={(e) => patch({ dateTo: e.target.value })} />
           </>
         )}
-        {!lockSession && (
-          <MultiSelect className="w-52" label="Sessions" options={sessions.map((s) => ({ value: s.id, label: s.name }))} value={filters.sessionIds} onChange={(v) => patch({ sessionIds: v })} />
-        )}
         <MultiSelect className="w-40" label="Symbols" options={asOptions(symbols)} value={filters.symbols} onChange={(v) => patch({ symbols: v })} />
         <MultiSelect className="w-40" label="Analyzed on" options={asOptions(chartSymbols)} value={filters.chartSymbols} onChange={(v) => patch({ chartSymbols: v })} />
         <Select aria-label="Direction" className="w-32" value={filters.direction} onChange={(e) => patch({ direction: e.target.value as AnalyticsFilters["direction"] })}>
@@ -154,8 +140,8 @@ export function FilterBar({
             size="sm"
             onClick={() => {
               setForceCustom(false);
-              // The P&L basis is a display choice, not a filter: Reset keeps it.
-              onChange({ ...EMPTY_FILTERS, basis: filters.basis, ...(lockSession ? { sessionIds: filters.sessionIds } : {}) });
+              // The P&L basis is a display choice, not a filter: Reset keeps it. The data scope is not touched either.
+              onChange({ ...EMPTY_FILTERS, basis: filters.basis });
             }}
           >
             <RotateCcw data-icon="inline-start" />
@@ -165,12 +151,8 @@ export function FilterBar({
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
         <span className="flex items-center gap-2">
-          <span className="text-xs font-medium text-muted-foreground">Session type</span>
-          <Segmented<SessionTypeFilter> label="Session type" value={filters.sessionType} onChange={(sessionType) => patch({ sessionType })} options={SESSION_TYPE_OPTIONS} />
-        </span>
-        <span className="flex items-center gap-2">
-        <span className="text-xs font-medium text-muted-foreground">P&amp;L basis</span>
-        <Segmented<PnlBasis> label="P&L basis" value={filters.basis} onChange={(basis) => patch({ basis })} options={BASIS_OPTIONS} />
+          <span className="text-xs font-medium text-muted-foreground">P&amp;L basis</span>
+          <Segmented<PnlBasis> label="P&L basis" value={filters.basis} onChange={(basis) => patch({ basis })} options={BASIS_OPTIONS} />
         </span>
       </div>
       {filters.basis === "analyzed" && (

@@ -9,6 +9,7 @@ import { buildBackup, bytesToBase64, serializeBackup, type AttachmentExport, typ
 import type { PlanTotals } from "../domain/merge";
 import { parseTradesCsv, type CsvImportResult } from "../domain/csv";
 import { generateDemoData, isDemoSession } from "../domain/demo";
+import { setDataScope } from "@/modules/data-scope/infrastructure/scope-store";
 import { nextTradeNumber } from "@/modules/trades/infrastructure/trades.repo";
 import { backupToBundle } from "./session-archive";
 import { applyBundle } from "./session-transfer";
@@ -83,15 +84,18 @@ async function deleteDemoSessions(): Promise<number> {
   return removed;
 }
 
-/** Idempotent: existing demo sessions (and their trades and attachments) are replaced, never duplicated. */
+/** Idempotent: existing demo sessions (and their trades and attachments) are replaced, never duplicated. Also turns on Show mock sessions. */
 export async function loadDemoData(): Promise<{ sessions: number; trades: number }> {
   const demo = generateDemoData({ endDate: todayLocalDate(), nowIso: nowIso() });
-  return db.transaction("rw", db.sessions, db.trades, db.attachments, async () => {
+  const loaded = await db.transaction("rw", db.sessions, db.trades, db.attachments, async () => {
     await deleteDemoSessions();
     await db.sessions.bulkPut(demo.sessions);
     await db.trades.bulkPut(demo.trades);
     return { sessions: demo.sessions.length, trades: demo.trades.length };
   });
+  // The demo sessions are mock data, which is hidden by default: turn it on so the result is visible at once.
+  setDataScope({ showMock: true });
+  return loaded;
 }
 
 export async function removeDemoData(): Promise<number> {

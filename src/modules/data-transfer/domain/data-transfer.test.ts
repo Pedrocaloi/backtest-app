@@ -522,6 +522,18 @@ describe("MGC cross-trading demo session", () => {
   });
 });
 
+describe("removing demo data", () => {
+  it("keeps a user session that is only tagged as mock data", () => {
+    const mine = { ...makeSession(), id: "mine-mocked", isDemo: false, tags: ["mocked-data"] };
+    expect(isDemoSession(mine)).toBe(false);
+    const real = { ...makeSession(), id: "mine-real", isDemo: false, tags: ["demo"] };
+    const withDemo = replaceDemoData({ sessions: [mine, real], trades: [] }, generateDemoData({ endDate: "2025-06-13", nowIso: NOW }));
+    const removed = new Set(withDemo.sessions.filter(isDemoSession).map((s) => s.id));
+    const left = withDemo.sessions.filter((s) => !removed.has(s.id));
+    expect(left.map((s) => s.id)).toEqual(["mine-mocked", "mine-real"]);
+  });
+});
+
 describe("planned entry price in CSV", () => {
   it("round-trips plannedEntryPrice", () => {
     const t = makeTrade({

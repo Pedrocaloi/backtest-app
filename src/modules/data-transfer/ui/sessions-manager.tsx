@@ -12,6 +12,9 @@ import { ImportChangedError } from "@/shared/lib/app-errors";
 import { useFailure } from "@/shared/ui/failure-dialog";
 import { downloadBlob } from "@/shared/lib/download";
 import { formatBytes } from "@/shared/lib/format";
+import { withoutHiddenMock } from "@/modules/data-scope/domain/scope";
+import { HiddenMockState } from "@/modules/data-scope/ui/mock-ui";
+import { useDataScope } from "@/modules/data-scope/ui/use-data-scope";
 import { useSessions } from "@/modules/sessions/infrastructure/sessions.repo";
 import { sessionKindLabel } from "@/modules/sessions/domain/types";
 import {
@@ -374,10 +377,19 @@ function StartView({
   onSelected: (next: ReadonlySet<string>) => void;
   onFile: (file: File) => void;
 }) {
-  const sessions = useSessions();
+  const allSessions = useSessions();
+  const { showMock } = useDataScope();
   const footprints = useSessionFootprints();
   const inputRef = React.useRef<HTMLInputElement>(null);
+  // Hidden mock sessions are not listed, so Select all never exports them.
+  const sessions = React.useMemo(() => (allSessions ? withoutHiddenMock(allSessions, showMock) : undefined), [allSessions, showMock]);
   const ids = (sessions ?? []).map((s) => s.id);
+  const idsKey = ids.join("\u0000");
+  React.useEffect(() => {
+    // A session that stops being listed (mock checkbox turned off elsewhere) must not stay selected.
+    const listed = new Set(idsKey ? idsKey.split("\u0000") : []);
+    if (sessions && [...selected].some((id) => !listed.has(id))) onSelected(new Set([...selected].filter((id) => listed.has(id))));
+  }, [sessions, idsKey, selected, onSelected]);
   const allSelected = ids.length > 0 && ids.every((id) => selected.has(id));
 
   function toggle(id: string, on: boolean) {
@@ -427,7 +439,11 @@ function StartView({
         {!sessions || !footprints ? (
           <Skeleton className="h-24" />
         ) : sessions.length === 0 ? (
-          <p className="rounded-lg border border-border px-3 py-6 text-center text-sm text-muted-foreground">No sessions to export yet.</p>
+          allSessions && allSessions.length > 0 ? (
+            <HiddenMockState compact />
+          ) : (
+            <p className="rounded-lg border border-border px-3 py-6 text-center text-sm text-muted-foreground">No sessions to export yet.</p>
+          )
         ) : (
           <div className="max-h-[40vh] overflow-auto rounded-lg border border-border">
             <table className="w-full text-sm">

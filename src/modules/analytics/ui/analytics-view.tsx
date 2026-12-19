@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { NoTradesState } from "@/modules/data-transfer/ui/demo-actions";
 import { PageSkeleton } from "@/shared/ui/primitives";
 import { computeDiscipline } from "../domain/discipline";
 import { applyFilters, type AnalyticsFilters } from "../domain/filters";
@@ -10,6 +9,7 @@ import { BreakdownExplorer, LongShortTable, MistakesTable } from "./breakdown-ex
 import { DisciplineKpis } from "./discipline-section";
 import { FilterBar } from "./filter-bar";
 import { KpiGrid } from "./kpi-grid";
+import { AnalysisEmptyState } from "./scope-empty-state";
 import { MonteCarloPanel, OptimizerPanel, PropSimPanel } from "./simulation-panels";
 import { resolveStartingBalance, useAnalysisData } from "./use-analysis-data";
 
@@ -47,22 +47,18 @@ export function AnalyticsView({
   scopeSessionId?: string;
 }) {
   const data = useAnalysisData(scopeSessionId, filters.basis);
-  const effective = React.useMemo<AnalyticsFilters>(() => (scopeSessionId ? { ...filters, sessionIds: [scopeSessionId] } : filters), [filters, scopeSessionId]);
-  const filtered = React.useMemo(() => applyFilters(data.analyzed, effective), [data.analyzed, effective]);
-  const startingBalance = resolveStartingBalance(effective, data.sessions, data.settings);
+  const filtered = React.useMemo(() => applyFilters(data.analyzed, filters), [data.analyzed, filters]);
+  const startingBalance = resolveStartingBalance(data.sessions, data.settings);
   const metrics = React.useMemo(() => computeMetrics(filtered, { startingBalance }), [filtered, startingBalance]);
   const discipline = React.useMemo(() => computeDiscipline(filtered), [filtered]);
-  const propRules = React.useMemo(() => {
-    const ids = effective.sessionIds.length ? effective.sessionIds : data.sessions.map((s) => s.id);
-    return data.sessions.find((s) => ids.includes(s.id) && s.propRules)?.propRules;
-  }, [data.sessions, effective.sessionIds]);
+  const propRules = React.useMemo(() => data.sessions.find((s) => s.propRules)?.propRules, [data.sessions]);
 
   if (data.loading) return <PageSkeleton />;
-  if (data.analyzed.length === 0) return <NoTradesState hasSessions={data.sessions.length > 0} />;
+  if (data.analyzed.length === 0) return <AnalysisEmptyState data={data} />;
 
   return (
     <div className="flex flex-col gap-4">
-      <FilterBar filters={filters} onChange={onChange} sessions={data.sessions} rows={data.analyzed} matched={filtered.length} lockSession={!!scopeSessionId} />
+      <FilterBar filters={filters} onChange={onChange} rows={data.analyzed} matched={filtered.length} />
       <nav aria-label="Sections" className="flex flex-wrap gap-1.5">
         {NAV.filter(([id]) => id !== "discipline" || discipline.liveLogged > 0).map(([id, label]) => (
           <a key={id} href={`#${id}`} className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
@@ -71,7 +67,7 @@ export function AnalyticsView({
         ))}
       </nav>
       {filtered.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No closed trades match these filters. Widen the date range or reset the filters.</p>
+        <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No closed trades in the sessions shown match these filters. Widen the date range, reset the filters, or change the sessions shown.</p>
       ) : (
         <>
           <Section id="kpis" title="Key metrics" description="Hover the info icon on any tile for its formula. Statistics use closed trades only; R includes costs.">

@@ -63,8 +63,24 @@ describe("analyzed contract filter and P&L basis", () => {
 
 describe("filters <-> URL params", () => {
   it("round-trips", () => {
-    const f = { ...EMPTY_FILTERS, sessionIds: ["s1", "s2"], dateFrom: "2025-01-01", direction: "long" as const, outcome: "loss" as const, tags: ["a", "b"] };
+    const f = { ...EMPTY_FILTERS, dateFrom: "2025-01-01", direction: "long" as const, outcome: "loss" as const, tags: ["a", "b"] };
     expect(filtersFromParams(filtersToParams(f))).toEqual(f);
+  });
+
+  it("never writes the removed session fields", () => {
+    const f = { ...EMPTY_FILTERS, dateFrom: "2025-01-01", tags: ["a"] };
+    const params = filtersToParams(f);
+    expect(params.has("type")).toBe(false);
+    expect(params.has("sessions")).toBe(false);
+    expect(Object.keys(f)).not.toContain("sessionType");
+    expect(Object.keys(f)).not.toContain("sessionIds");
+  });
+
+  it("ignores an old URL with ?type= or ?sessions=", () => {
+    const old = filtersFromParams(new URLSearchParams("type=forward&sessions=s1,s2&dir=long"));
+    expect(old).toEqual({ ...EMPTY_FILTERS, direction: "long" });
+    expect(filtersToParams(old).toString()).toBe("dir=long");
+    expect(isFiltered(filtersFromParams(new URLSearchParams("type=forward&sessions=s1")))).toBe(false);
   });
 
   it("ignores invalid enum values", () => {
@@ -74,38 +90,16 @@ describe("filters <-> URL params", () => {
   });
 });
 
-describe("session type filter", () => {
+describe("session type breakdown", () => {
   const legacy = makeSession({ id: "legacy", name: "Legacy" }); // no kind
   const bt = makeSession({ id: "bt", name: "BT", kind: "backtest" });
   const fw = makeSession({ id: "fw", name: "FW", kind: "forward", forward: { accountType: "sim" } });
-  const sessions = [legacy, bt, fw];
   const trades = [
     closedTrade("l", "2025-03-10T09:45", 5010, { sessionId: "legacy" }),
     closedTrade("b", "2025-03-11T09:45", 5010, { sessionId: "bt" }),
     closedTrade("f", "2025-03-12T09:45", 5010, { sessionId: "fw" }),
   ];
-  const all = analyzeTrades(trades, sessions);
-
-  it("All keeps every session", () => {
-    expect(applyFilters(all, EMPTY_FILTERS)).toHaveLength(3);
-  });
-
-  it("Backtest includes legacy sessions without kind", () => {
-    expect(applyFilters(all, { ...EMPTY_FILTERS, sessionType: "backtest" }).map((r) => r.trade.id)).toEqual(["l", "b"]);
-  });
-
-  it("Forward keeps only forward sessions", () => {
-    expect(applyFilters(all, { ...EMPTY_FILTERS, sessionType: "forward" }).map((r) => r.trade.id)).toEqual(["f"]);
-  });
-
-  it("round-trips through the URL as ?type= and counts as an active filter", () => {
-    const f = { ...EMPTY_FILTERS, sessionType: "forward" as const };
-    expect(filtersToParams(f).get("type")).toBe("forward");
-    expect(filtersFromParams(new URLSearchParams("type=forward")).sessionType).toBe("forward");
-    expect(filtersFromParams(new URLSearchParams("type=bogus")).sessionType).toBe("all");
-    expect(filtersToParams(EMPTY_FILTERS).has("type")).toBe(false);
-    expect(isFiltered(f)).toBe(true);
-  });
+  const all = analyzeTrades(trades, [legacy, bt, fw]);
 
   it("adds a Session type breakdown dimension", () => {
     const rows = breakdown(all, "sessionType");

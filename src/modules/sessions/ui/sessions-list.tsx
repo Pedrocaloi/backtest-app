@@ -10,6 +10,10 @@ import { Segmented } from "@/components/ui/tabs";
 import { EmptyState, PageHeader, PageSkeleton, Signed, ConfirmDialog } from "@/shared/ui/primitives";
 import { LinkButton } from "@/shared/ui/link-button";
 import { useFailure } from "@/shared/ui/failure-dialog";
+import { isMockSession } from "@/modules/data-scope/domain/mock-session";
+import { withoutHiddenMock } from "@/modules/data-scope/domain/scope";
+import { HiddenMockState, MockBadge, ShowMockCheckbox } from "@/modules/data-scope/ui/mock-ui";
+import { useDataScope } from "@/modules/data-scope/ui/use-data-scope";
 import { LoadDemoButton } from "@/modules/data-transfer/ui/demo-actions";
 import { SessionsManagerDialog } from "@/modules/data-transfer/ui/sessions-manager";
 import { exportSessionsFile } from "@/modules/data-transfer/infrastructure/session-transfer";
@@ -44,6 +48,7 @@ export function SessionsList() {
   const failure = useFailure();
   const sessions = useSessions();
   const trades = useTrades();
+  const { showMock } = useDataScope();
   const [filter, setFilter] = React.useState<StatusFilter>("all");
   const [typeFilter, setTypeFilter] = React.useState<TypeFilter>("all");
   const [removing, setRemoving] = React.useState<BacktestSession | null>(null);
@@ -80,7 +85,10 @@ export function SessionsList() {
 
   if (!sessions || !trades) return <PageSkeleton />;
 
-  const visible = sessions.filter((s) => (filter === "all" || s.status === filter) && (typeFilter === "all" || sessionKind(s) === typeFilter));
+  // Mock sessions are hidden here too unless Show mock sessions is on. The type and status filters apply on top.
+  const allowed = withoutHiddenMock(sessions, showMock);
+  const mockCount = sessions.filter(isMockSession).length;
+  const visible = allowed.filter((s) => (filter === "all" || s.status === filter) && (typeFilter === "all" || sessionKind(s) === typeFilter));
 
   return (
     <div>
@@ -114,6 +122,8 @@ export function SessionsList() {
             </>
           }
         />
+      ) : allowed.length === 0 ? (
+        <HiddenMockState />
       ) : (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-3">
@@ -138,6 +148,7 @@ export function SessionsList() {
               { value: "archived", label: "Archived" },
             ]}
           />
+          <ShowMockCheckbox mockCount={mockCount} />
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">
             <table className="w-full min-w-[66rem] text-sm">
@@ -166,10 +177,12 @@ export function SessionsList() {
                         <Link href={`/sessions/${s.id}`} className="font-medium hover:underline">
                           {s.name}
                         </Link>
-                        <div className="text-xs text-muted-foreground">
-                          {s.strategyName}
-                          {s.strategyVersion ? ` ${s.strategyVersion}` : ""}
-                          {s.isDemo && " · demo"}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          <span>
+                            {s.strategyName}
+                            {s.strategyVersion ? ` ${s.strategyVersion}` : ""}
+                          </span>
+                          {isMockSession(s) && <MockBadge />}
                         </div>
                       </td>
                       <td className="px-3 py-2">
